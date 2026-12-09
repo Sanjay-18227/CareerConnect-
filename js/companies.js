@@ -54,7 +54,7 @@
       '<div class="company-card-actions"><a class="button button-secondary button-small" href="' + escapeHtml(company.careersUrl || company.website) + '" target="_blank" rel="noopener noreferrer">Official careers ↗</a> <a class="text-link" href="' + destination + '">Explore listings</a></div></article>';
   }
 
-  cc.companyFallbackMarkup = function (type, title, description) {
+  cc.companyFallbackMarkup = function (type) {
     var featuredCompanies = type === 'internships'
       ? companies.filter(function (company) {
         return ['Internshala', 'Google', 'Infosys'].indexOf(company.name) !== -1;
@@ -62,8 +62,7 @@
       : companies.filter(function (company) {
         return company.name !== 'Internshala';
       }).slice(0, 3);
-    return '<div class="featured-company-message"><strong>' + escapeHtml(title) + '</strong><p>' + escapeHtml(description) + '</p></div>' +
-      featuredCompanies.map(companyMarkup).join('');
+    return featuredCompanies.map(companyMarkup).join('');
   };
 
   function renderCompanies() {
