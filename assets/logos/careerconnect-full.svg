@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 262 56" role="img" aria-labelledby="title">
+  <title id="title">CareerConnect</title>
+  <rect width="56" height="56" rx="15" fill="#2454d6"/>
+  <path d="M36 16c-6-5-15-3-19 4-4 6-4 13 0 19 4 7 13 9 19 4" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="4.5"/>
+  <path d="M22 24c5-6 14-6 19 1 4 6 4 13 0 19-5 7-14 7-19 1" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="4.5"/>
+  <text x="70" y="37" fill="#172033" font-family="Plus Jakarta Sans, Arial, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.8">Career<tspan fill="#2454d6">Connect</tspan></text>
+</svg>

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Browse job opportunities by role, location and experience."><title>Find Jobs | CareerConnect</title><link rel="stylesheet" href="css/style.css"><link rel="stylesheet" href="css/responsive.css"></head>
+<body data-page="jobs"><div id="site-header"></div><main>
+  <section class="page-hero"><div class="container"><span class="eyebrow">Find your next step</span><h1>Find a job that fits</h1><p>Explore source-linked opportunities from approved public feeds.</p><p class="marketplace-note">Source status and application links are shown on each listing.</p></div></section>
+  <section class="section"><div class="container listing-layout">
+    <aside class="filter-panel" aria-label="Job filters"><div class="filter-title"><h3>Filters</h3><button class="text-link" id="clear-job-filters" type="button">Clear all</button></div>
+      <div class="filter-group"><label for="job-location">Location</label><input id="job-location" placeholder="City or remote"></div>
+      <div class="filter-group"><label for="job-category">Category</label><select id="job-category"><option value="">All categories</option><option>Technology</option><option>Design</option><option>Marketing</option><option>Business</option><option>Data</option></select></div>
+      <div class="filter-group"><label for="job-salary">Minimum salary</label><select id="job-salary"><option value="">Any salary</option><option value="50000">$50,000+</option><option value="80000">$80,000+</option><option value="100000">$100,000+</option></select></div>
+      <div class="filter-group"><label for="job-experience">Experience</label><select id="job-experience"><option value="">Any experience</option><option>Entry level</option><option>Mid level</option><option>Senior level</option></select></div>
+      <div class="filter-group"><label for="job-type">Employment type</label><select id="job-type"><option value="">All types</option><option>Full-time</option><option>Part-time</option><option>Contract</option></select></div>
+    </aside>
+    <div><div class="listing-toolbar"><p id="job-result-count" aria-live="polite">Loading opportunities…</p><label style="font-size:12px;color:#64748b">Sort by <select id="job-sort" aria-label="Sort job results"><option value="relevance">Relevance</option><option value="newest">Newest</option></select></label></div><div id="job-results" class="listing-results"></div></div>
+  </div></section>
+</main><div id="site-footer"></div><div id="toast" class="toast" role="status" aria-live="polite"></div><script src="js/main.js" defer></script><script src="js/jobs.js" defer></script></body></html>

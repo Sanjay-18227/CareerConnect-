@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Prepare a demo application for a CareerConnect opportunity."><title>Apply | CareerConnect</title><link rel="stylesheet" href="css/style.css"><link rel="stylesheet" href="css/forms.css"><link rel="stylesheet" href="css/responsive.css"></head>
+<body data-page="apply"><div id="site-header"></div><main>
+  <section class="page-hero"><div class="container"><span class="eyebrow">Take the next step</span><h1>Apply for Product Designer</h1><p>Northstar Labs · This demo form does not send your information to an employer.</p></div></section>
+  <section class="section"><div class="container form-layout">
+    <div class="form-panel"><div id="application-form-wrap"><h2>Your application</h2><p>Share a little about yourself. Fields marked required must be completed.</p>
+      <form id="application-form" novalidate><div class="form-grid">
+        <div class="field"><label for="app-name">Full name *</label><input id="app-name" name="name" autocomplete="name" required><span class="field-error"></span></div>
+        <div class="field"><label for="app-email">Email *</label><input id="app-email" name="email" type="email" autocomplete="email" required><span class="field-error"></span></div>
+        <div class="field"><label for="app-phone">Phone number *</label><input id="app-phone" name="phone" type="tel" autocomplete="tel" required><span class="field-error"></span></div>
+        <div class="field"><label for="app-location">Location *</label><input id="app-location" name="location" autocomplete="address-level2" required><span class="field-error"></span></div>
+        <div class="field"><label for="app-education">Education *</label><input id="app-education" name="education" placeholder="Degree, institution" required><span class="field-error"></span></div>
+        <div class="field"><label for="app-experience">Experience</label><select id="app-experience" name="experience"><option value="">Select experience</option><option>Student / recent graduate</option><option>1–3 years</option><option>3–5 years</option><option>5+ years</option></select><span class="field-error"></span></div>
+        <div class="field full"><label for="app-skills">Skills *</label><input id="app-skills" name="skills" placeholder="e.g. Product design, Figma, research" required><span class="field-error"></span></div>
+        <div class="field full"><label for="app-resume">Resume * (PDF, DOC or DOCX)</label><input id="app-resume" name="resume" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required><span class="field-hint">Maximum file size: 5 MB. Your file is validated in this browser and is not uploaded.</span><span class="field-error"></span></div>
+        <div class="field full"><label for="app-cover">Cover letter</label><textarea id="app-cover" name="cover" placeholder="What interests you about this opportunity?"></textarea><span class="field-error"></span></div>
+        <div class="field"><label for="app-linkedin">LinkedIn profile</label><input id="app-linkedin" name="linkedin" type="url" placeholder="https://linkedin.com/in/you"><span class="field-error"></span></div>
+        <div class="field"><label for="app-portfolio">Portfolio URL</label><input id="app-portfolio" name="portfolio" type="url" placeholder="https://yourportfolio.com"><span class="field-error"></span></div>
+      </div><div class="form-actions"><button class="button" type="submit">Review demo application</button><a class="button button-secondary" href="job-details.html">Cancel</a></div><p class="field-hint" style="margin-top:14px">Demo only: application details are stored in this browser’s local storage; no backend submission takes place.</p></form>
+    </div><div id="application-success" class="success-panel" role="status" aria-live="polite" tabindex="-1"></div></div>
+    <aside class="form-side"><h3>Before you apply</h3><p>A few small checks can make your application clearer.</p><ul><li>Use a current resume with relevant experience.</li><li>Include a working portfolio link if you have one.</li><li>Check your contact details for accuracy.</li><li>Keep a copy of your application on your device.</li></ul><p class="demo-note" style="margin-top:15px">No employer receives this demo form.</p></aside>
+  </div></section>
+</main><div id="site-footer"></div><div id="toast" class="toast" role="status" aria-live="polite"></div><script src="js/main.js" defer></script><script src="js/applications.js" defer></script></body></html>

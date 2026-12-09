@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin | CareerConnect</title>
+  <link rel="stylesheet" href="css/style.css"><link rel="stylesheet" href="css/responsive.css">
+</head>
+<body data-page="admin"><div id="site-header"></div><main>
+  <section class="page-hero"><div class="container"><span class="eyebrow">Data management</span><h1>Opportunity verification</h1><p>Review sourced opportunities and control what appears publicly.</p></div></section>
+  <section class="section"><div class="container">
+    <div class="listing-toolbar">
+      <label for="admin-token">Admin token <input id="admin-token" type="password" autocomplete="off" required></label>
+      <button class="button button-secondary button-small" id="admin-refresh" type="button">Refresh from Remotive</button>
+    </div>
+    <div id="admin-status" class="demo-note" role="status"></div>
+    <section class="dashboard-panel" aria-labelledby="csv-import-heading">
+      <h2 id="csv-import-heading">Import verified opportunities</h2>
+      <p>Use a CSV file containing publicly sourced opportunities. Imported records stay pending until approved.</p>
+      <p class="demo-note">Required columns: category, title, company, application_url, source_url. Optional: location, work_mode, experience, employment_type, salary_label, salary_min, description, posting_date, deadline, skills (separate skills with |).</p>
+      <label for="opportunity-csv">Opportunity CSV</label>
+      <input id="opportunity-csv" type="file" accept=".csv,text/csv">
+      <button class="button button-small" id="csv-import" type="button">Import CSV</button>
+    </section>
+    <h2>Opportunity queue</h2>
+    <div id="admin-results" class="listing-results"></div>
+  </div></section>
+</main><div id="site-footer"></div><div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="js/main.js" defer></script><script>
+window.addEventListener('DOMContentLoaded', function () {
+  const tokenInput = document.getElementById('admin-token');
+  const status = document.getElementById('admin-status');
+  const results = document.getElementById('admin-results');
+  function headers() {
+    return { 'Authorization': 'Bearer ' + tokenInput.value, 'Content-Type': 'application/json' };
+  }
+  async function load() {
+    if (!tokenInput.value) {
+      status.textContent = 'Enter the admin token configured for this local server to load the queue.';
+      results.innerHTML = '';
+      return;
+    }
+    status.textContent = 'Loading…';
+    const response = await fetch('/api/admin', { headers: headers() });
+    if (!response.ok) { status.textContent = 'Enter the configured admin token to manage data.'; results.innerHTML = ''; return; }
+    const data = await response.json();
+    status.textContent = data.opportunities.length + ' opportunities in the data store';
+    results.innerHTML = data.opportunities.map(function (item) {
+      return '<article class="listing-card"><div><h3 class="card-title">' + escapeHtml(item.title) + '</h3><p>' + escapeHtml(item.company || '') + ' · ' + escapeHtml(item.location || '') + '</p><p class="demo-note">' + escapeHtml(item.category) + ' · ' + escapeHtml(item.source_name || 'Unknown source') + '</p>' + (item.source_url ? '<a class="text-link" href="' + escapeHtml(item.source_url) + '" target="_blank" rel="noopener noreferrer">Review source ↗</a>' : '<span class="demo-note">Source URL not provided</span>') + '</div><div class="listing-actions"><span class="tag">' + escapeHtml(item.status) + '</span><button class="button button-small" type="button" data-verify="' + escapeHtml(item.id) + '">Approve</button><button class="button button-secondary button-small" type="button" data-reject="' + escapeHtml(item.id) + '">Reject</button></div></article>';
+    }).join('');
+  }
+  function escapeHtml(value) { return String(value).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  results.addEventListener('click', async function (event) {
+    const verify = event.target.closest('[data-verify]');
+    const reject = event.target.closest('[data-reject]');
+    if (!verify && !reject) return;
+    const endpoint = verify ? '/api/admin/verify' : '/api/admin/reject';
+    const id = verify ? verify.getAttribute('data-verify') : reject.getAttribute('data-reject');
+    const response = await fetch(endpoint, { method: 'POST', headers: headers(), body: JSON.stringify({ id: id }) });
+    if (response.ok) load();
+  });
+  document.getElementById('admin-refresh').addEventListener('click', async function () {
+    status.textContent = 'Refreshing…';
+    const response = await fetch('/api/admin/refresh', { method: 'POST', headers: headers(), body: '{}' });
+    const data = await response.json();
+    status.textContent = response.ok ? ('Imported ' + data.imported + ' records') : (data.error || 'Refresh failed');
+    if (response.ok) load();
+  });
+  document.getElementById('csv-import').addEventListener('click', async function () {
+    const file = document.getElementById('opportunity-csv').files[0];
+    if (!file) { status.textContent = 'Choose a CSV file first.'; return; }
+    status.textContent = 'Importing and validating CSV…';
+    const response = await fetch('/api/admin/import-csv', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({ csv: await file.text() })
+    });
+    const data = await response.json();
+    status.textContent = response.ok
+      ? ('Imported ' + data.imported + ' pending opportunities.' + (data.errors.length ? ' ' + data.errors.join(' ') : ''))
+      : (data.error || 'CSV import failed.');
+    if (response.ok) load();
+  });
+  tokenInput.addEventListener('change', load);
+  status.textContent = 'Enter the admin token configured for this local server to load the queue.';
+});
+</script></body></html>

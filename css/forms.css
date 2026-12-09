@@ -1,0 +1,23 @@
+.auth-panel .button,
+.contact-form .button {
+  min-height: 47px;
+}
+
+.field input::placeholder,
+.field textarea::placeholder,
+.filter-group input::placeholder {
+  color: #a0a9b7;
+}
+
+.field input[type="file"]::file-selector-button {
+  margin-right: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  color: #315efb;
+  background: #eff3ff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}

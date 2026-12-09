@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Startups | CareerConnect</title><link rel="stylesheet" href="css/style.css"><link rel="stylesheet" href="css/responsive.css"></head>
+<body data-page="startups"><div id="site-header"></div><main>
+  <section class="page-hero"><div class="container"><span class="eyebrow">Startup directory</span><h1>Discover growing startups</h1><p>Verified startup profiles, stages and hiring information sourced from public company data.</p></div></section>
+  <section class="section"><div class="container">
+    <div class="listing-toolbar"><p id="startup-count" aria-live="polite">Loading startup profiles…</p></div>
+    <div id="startup-directory" class="company-grid"></div>
+  </div></section>
+</main><div id="site-footer"></div><div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="js/main.js" defer></script><script>
+window.addEventListener('DOMContentLoaded', async function () {
+  const count = document.getElementById('startup-count');
+  const directory = document.getElementById('startup-directory');
+  try {
+    const response = await fetch('/api/startups');
+    if (!response.ok) throw new Error('Startup directory unavailable');
+    const startups = await response.json();
+    count.textContent = startups.length + (startups.length === 1 ? ' startup profile' : ' startup profiles');
+    directory.innerHTML = startups.length ? startups.map(function (item) {
+      return '<article class="company-card"><div class="company-card-head"><div><h3>' + escapeHtml(item.name) + '</h3><span class="tag tag-blue">' + escapeHtml(item.stage || 'Stage not provided') + '</span></div></div><p>' + escapeHtml(item.description || '') + '</p><div class="meta-list"><span>' + escapeHtml(item.location || '') + '</span><span>' + escapeHtml(item.industry || '') + '</span></div>' + (item.website ? '<a class="text-link" href="' + escapeHtml(item.website) + '" target="_blank" rel="noopener noreferrer">Visit website ↗</a>' : '') + '</article>';
+    }).join('') : '<div class="empty-state"><strong>No verified startup profiles yet</strong><p>New profiles appear after public-source verification.</p></div>';
+  } catch (error) {
+    count.textContent = 'Startup directory unavailable';
+  }
+  function escapeHtml(value) { return String(value).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+});
+</script></body></html>

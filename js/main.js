@@ -1,0 +1,143 @@
+(function () {
+  'use strict';
+
+  var page = document.body.getAttribute('data-page') || '';
+  var header = document.getElementById('site-header');
+  var footer = document.getElementById('site-footer');
+  var favicon = document.createElement('link');
+  favicon.rel = 'icon';
+  favicon.type = 'image/png';
+  favicon.href = 'assets/logos/careerconnect-mark.png';
+  document.head.appendChild(favicon);
+
+  var navItems = [
+    ['Home', 'index.html', 'home'],
+    ['Find Jobs', 'jobs.html', 'jobs'],
+    ['Internships', 'internships.html', 'internships'],
+    ['Companies', 'companies.html', 'companies'],
+    ['Startups', 'startups.html', 'startups'],
+    ['About Us', 'about.html', 'about']
+  ];
+
+  if (header) {
+    var links = navItems.map(function (item) {
+      var isCurrent = page === item[2] || (page === 'job-details' && item[2] === 'jobs');
+      return '<a href="' + item[1] + '"' + (isCurrent ? ' aria-current="page"' : '') + '>' + item[0] + '</a>';
+    }).join('');
+    header.className = 'site-header';
+    header.innerHTML = '<div class="container nav-wrap">' +
+      '<a class="brand" href="index.html" aria-label="CareerConnect home"><img class="brand-mark" src="assets/logos/careerconnect-mark.png" alt=""><span class="brand-wordmark">Career<span>Connect</span></span></a>' +
+      '<button class="menu-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>' +
+      '<nav class="nav-links" aria-label="Main navigation">' + links +
+      '<div class="nav-actions"><a class="nav-login" href="login.html">Log in</a><a class="button button-small" href="register.html">Create account</a></div></nav></div>';
+    var toggle = header.querySelector('.menu-toggle');
+    var nav = header.querySelector('.nav-links');
+    toggle.addEventListener('click', function () {
+      var expanded = toggle.getAttribute('aria-expanded') === 'true';
+      toggle.setAttribute('aria-expanded', String(!expanded));
+      toggle.setAttribute('aria-label', expanded ? 'Open navigation menu' : 'Close navigation menu');
+      nav.classList.toggle('is-open', !expanded);
+    });
+    nav.addEventListener('click', function (event) {
+      if (event.target.closest('a')) {
+        nav.classList.remove('is-open');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.setAttribute('aria-label', 'Open navigation menu');
+      }
+    });
+  }
+
+  if (footer) {
+    footer.className = 'site-footer';
+    footer.innerHTML = '<div class="container"><div class="footer-grid">' +
+      '<div class="footer-about"><a class="brand brand-footer" href="index.html" aria-label="CareerConnect home"><img class="brand-full-logo" src="assets/logos/careerconnect-brand.png" alt="CareerConnect — Discover, Apply, Grow"></a><p>Explore verified company profiles and opportunities from public, source-linked listings.</p></div>' +
+      '<div class="footer-col"><h4>Explore</h4><a href="jobs.html">Find jobs</a><a href="internships.html">Internships</a><a href="companies.html">Companies</a><a href="startups.html">Startups</a></div>' +
+      '<div class="footer-col"><h4>CareerConnect</h4><a href="about.html">About us</a><a href="contact.html">Contact</a><a href="dashboard.html">Dashboard</a></div>' +
+      '<div class="footer-col"><h4>Your account</h4><a href="login.html">Log in</a><a href="register.html">Create account</a><a href="apply.html">Demo application</a></div>' +
+      '</div><div class="footer-bottom"><span>© <span data-current-year></span> CareerConnect</span><span>Source-linked listings · Demo account and application tracking</span><span>Designed by Sanjay</span></div></div>';
+    footer.querySelector('[data-current-year]').textContent = new Date().getFullYear();
+  }
+
+  var toastTimer;
+  window.CareerConnect = {
+    companyLogoPath: function (name) {
+      var logos = {
+        Google: 'google.svg',
+        Microsoft: 'microsoft.svg',
+        Amazon: 'amazon.svg',
+        Infosys: 'infosys.svg',
+        TCS: 'tcs.svg',
+        Wipro: 'wipro.svg',
+        Zoho: 'zoho.svg',
+        Accenture: 'accenture.svg',
+        Freshworks: 'freshworks.svg',
+        IBM: 'ibm.svg'
+      };
+      return logos[name] ? 'assets/logos/companies/' + logos[name] : '';
+    },
+    showToast: function (message) {
+      var toast = document.getElementById('toast');
+      if (!toast) return;
+      toast.textContent = message;
+      toast.classList.add('show');
+      window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(function () { toast.classList.remove('show'); }, 3400);
+    },
+    getStored: function (key, fallback) {
+      try {
+        var value = window.localStorage.getItem(key);
+        return value ? JSON.parse(value) : fallback;
+      } catch (error) {
+        this.showToast('Browser storage is unavailable. This demo cannot save your activity.');
+        return fallback;
+      }
+    },
+    setStored: function (key, value) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
+        return true;
+      } catch (error) {
+        this.showToast('Could not save this demo activity in browser storage.');
+        return false;
+      }
+    },
+    removeStored: function (key) {
+      try {
+        window.localStorage.removeItem(key);
+        return true;
+      } catch (error) {
+        this.showToast('Could not clear this demo session from browser storage.');
+        return false;
+      }
+    }
+  };
+
+  var navActions = header ? header.querySelector('.nav-actions') : null;
+  var activeSession = window.CareerConnect.getStored('cc-demo-session', null);
+  if (navActions && activeSession && typeof activeSession === 'object') {
+    var loginLink = navActions.querySelector('.nav-login');
+    var accountLink = navActions.querySelector('.button');
+    if (loginLink) {
+      loginLink.textContent = 'Dashboard';
+      loginLink.href = 'dashboard.html';
+    }
+    if (accountLink) {
+      accountLink.textContent = 'Log out';
+      accountLink.href = 'login.html';
+      accountLink.addEventListener('click', function (event) {
+        event.preventDefault();
+        if (window.CareerConnect.removeStored('cc-demo-session')) {
+          window.CareerConnect.showToast('You have logged out of the demo session.');
+          window.setTimeout(function () { window.location.href = 'login.html'; }, 500);
+        }
+      });
+    }
+  }
+
+  document.querySelectorAll('[data-demo-action]').forEach(function (element) {
+    element.addEventListener('click', function (event) {
+      event.preventDefault();
+      window.CareerConnect.showToast(element.getAttribute('data-demo-action'));
+    });
+  });
+}());
