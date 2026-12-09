@@ -308,6 +308,9 @@ p { margin: 0; }
 .company-card .company-card-actions .button { margin-top: 0; }
 .company-card-actions .text-link { font-size: 12px; }
 .company-profile-note { margin-top: 9px; color: var(--muted); font-size: 11px; }
+.featured-company-message { grid-column: 1 / -1; padding: 18px 20px; border: 1px dashed #cfd7e3; border-radius: 15px; }
+.featured-company-message strong { font: 700 16px var(--font-heading); }
+.featured-company-message p { margin-top: 5px; color: var(--muted); font-size: 13px; }
 .company-logo-demo { color: #315efb; background: #eff3ff; border: 1px solid #e4eaff; }
 .about-grid { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 50px; }
 .about-visual { min-height: 300px; display: grid; place-items: center; border: 1px solid #e1e8ff; border-radius: 22px; background: #f3f6ff; }

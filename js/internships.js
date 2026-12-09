@@ -39,7 +39,9 @@
     .catch(function () {
       var count = document.getElementById('internship-result-count');
       if (count) count.textContent = 'Internship listings are unavailable. Start the CareerConnect server to load verified opportunities.';
-      if (featured) featured.innerHTML = '<div class="empty-state"><strong>Internship feed unavailable</strong><p>Start the CareerConnect server to load source-linked opportunities.</p></div>';
+      if (featured) featured.innerHTML = cc.companyFallbackMarkup
+        ? cc.companyFallbackMarkup('internships', 'Internship feed unavailable', 'Start the CareerConnect server to load source-linked opportunities. Explore these companies in the meantime.')
+        : '<div class="empty-state"><strong>Internship feed unavailable</strong><p>Start the CareerConnect server to load source-linked opportunities.</p></div>';
       if (results) results.innerHTML = '<div class="empty-state"><strong>Could not load verified internships</strong><p>Check that the CareerConnect server is running, then refresh this page.</p></div>';
     });
   var internshipStat = document.querySelector('[data-demo-stat="internships"]');
@@ -72,7 +74,9 @@
     if (!featured) return;
     featured.innerHTML = internships.length
       ? internships.slice(0, 3).map(cardMarkup).join('')
-      : '<div class="empty-state"><strong>No verified internships are listed right now</strong><p>Only source-linked listings appear here. If you have an official opportunity source, an administrator can import it for review.</p><a class="button button-secondary button-small" href="internships.html">Browse internships</a></div>';
+      : (cc.companyFallbackMarkup
+        ? cc.companyFallbackMarkup('internships', 'No verified internships are listed right now', 'Only source-linked listings appear here. Explore these companies while new opportunities are reviewed.')
+        : '<div class="empty-state"><strong>No verified internships are listed right now</strong><p>Only source-linked listings appear here. If you have an official opportunity source, an administrator can import it for review.</p><a class="button button-secondary button-small" href="internships.html">Browse internships</a></div>');
   }
   renderFeatured();
   var results = document.getElementById('internship-results');

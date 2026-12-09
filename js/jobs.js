@@ -47,7 +47,9 @@
       var results = document.getElementById('job-results');
       if (results) results.innerHTML = '<div class="empty-state"><strong>Could not load verified jobs</strong><p>Check that the CareerConnect server is running, then refresh this page.</p></div>';
       var featured = document.getElementById('featured-jobs');
-      if (featured) featured.innerHTML = '<div class="empty-state"><strong>Job feed unavailable</strong><p>Start the CareerConnect server to load source-linked opportunities.</p></div>';
+      if (featured) featured.innerHTML = cc.companyFallbackMarkup
+        ? cc.companyFallbackMarkup('jobs', 'Job feed unavailable', 'Start the CareerConnect server to load source-linked opportunities. Explore these companies in the meantime.')
+        : '<div class="empty-state"><strong>Job feed unavailable</strong><p>Start the CareerConnect server to load source-linked opportunities.</p></div>';
       if (page === 'job-details') {
         var detail = document.querySelector('.detail-main');
         if (detail) detail.innerHTML = '<div class="empty-state"><strong>Opportunity details unavailable</strong><p>Start the CareerConnect server, then open a verified opportunity from the jobs list.</p></div>';
@@ -89,7 +91,11 @@
 
   function renderFeatured() {
     var featured = document.getElementById('featured-jobs');
-    if (featured) featured.innerHTML = jobs.slice(0, 3).map(function (job) { return cardMarkup(job, false); }).join('');
+    if (featured) featured.innerHTML = jobs.length
+      ? jobs.slice(0, 3).map(function (job) { return cardMarkup(job, false); }).join('')
+      : (cc.companyFallbackMarkup
+        ? cc.companyFallbackMarkup('jobs', 'No verified jobs are listed right now', 'Explore these companies and their official careers pages while new opportunities are reviewed.')
+        : '');
     var recommendations = document.getElementById('dashboard-recommendations');
     if (recommendations) recommendations.innerHTML = jobs.slice(0, 3).map(function (job) { return cardMarkup(job, false); }).join('');
   }
