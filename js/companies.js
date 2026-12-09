@@ -4,6 +4,7 @@
   if (!cc) return;
 
   var companies = [
+    { name: 'Internshala', industry: 'Internship Marketplace', location: 'India', description: 'Internship and entry-level jobs platform connecting students and graduates with organizations.', website: 'https://internshala.com/', careersUrl: 'https://internshala.com/internships/' },
     { name: 'Google', industry: 'Technology', location: 'Mountain View, California', description: 'Technology company focused on internet services, software, and cloud computing.', website: 'https://about.google/', careersUrl: 'https://careers.google.com/' },
     { name: 'Microsoft', industry: 'Software & Cloud', location: 'Redmond, Washington', description: 'Technology company developing software, cloud services, and devices.', website: 'https://www.microsoft.com/', careersUrl: 'https://careers.microsoft.com/' },
     { name: 'Amazon', industry: 'E-commerce & Cloud', location: 'Seattle, Washington', description: 'Company operating in e-commerce, cloud computing, and digital services.', website: 'https://www.aboutamazon.com/', careersUrl: 'https://www.amazon.jobs/' },
@@ -27,17 +28,28 @@
     return jobs.filter(function (job) { return job.company === company; }).length;
   }
 
+  function internshipCount(company) {
+    var internships = Array.isArray(cc.internships) ? cc.internships : [];
+    return internships.filter(function (internship) { return internship.company === company; }).length;
+  }
+
   function companyMarkup(company) {
     var initials = company.name.split(' ').map(function (part) { return part[0]; }).join('').slice(0, 3);
     var count = jobCount(company.name);
+    var isInternshipProvider = company.name === 'Internshala';
+    var providerCount = isInternshipProvider ? internshipCount(company.name) : count;
+    var providerType = isInternshipProvider ? 'source-linked internship' : 'source-linked job';
+    var providerTypePlural = isInternshipProvider ? 'source-linked internships' : 'source-linked jobs';
     var logo = cc.companyLogoPath(company.name);
-    var destination = 'jobs.html?company=' + encodeURIComponent(company.name);
+    var destination = isInternshipProvider
+      ? 'internships.html'
+      : 'jobs.html?company=' + encodeURIComponent(company.name);
     return '<article class="company-card">' +
       '<div class="company-card-head"><span class="company-logo company-logo-brand">' +
       (logo ? '<img src="' + logo + '" alt="' + escapeHtml(company.name) + ' logo" width="48" height="40">' : '<span aria-hidden="true">' + escapeHtml(initials) + '</span>') +
       '</span><div><h3>' + escapeHtml(company.name) + '</h3><span class="tag tag-blue">' + escapeHtml(company.industry) + '</span></div></div>' +
       '<p>' + escapeHtml(company.description) + '</p><div class="meta-list"><span>⌖ ' + escapeHtml(company.location) + '</span></div>' +
-      '<div class="company-jobs"><strong>' + count + '</strong> source-linked ' + (count === 1 ? 'job' : 'jobs') + '</div>' +
+      '<div class="company-jobs"><strong>' + providerCount + '</strong> ' + (providerCount === 1 ? providerType : providerTypePlural) + '</div>' +
       '<span class="company-profile-note">Company profile · hiring relationship not implied</span>' +
       '<div class="company-card-actions"><a class="button button-secondary button-small" href="' + escapeHtml(company.careersUrl || company.website) + '" target="_blank" rel="noopener noreferrer">Official careers ↗</a> <a class="text-link" href="' + destination + '">Explore listings</a></div></article>';
   }
@@ -69,6 +81,7 @@
 
   renderCompanies();
   document.addEventListener('careerconnect:jobs-loaded', renderCompanies);
+  document.addEventListener('careerconnect:internships-loaded', renderCompanies);
   fetch('/api/companies')
     .then(function (response) {
       if (!response.ok) throw new Error('Company API request failed');

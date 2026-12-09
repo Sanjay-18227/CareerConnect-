@@ -29,6 +29,7 @@
         };
       });
       cc.internships = internships;
+      document.dispatchEvent(new Event('careerconnect:internships-loaded'));
       var stat = document.querySelector('[data-demo-stat="internships"]');
       if (stat) stat.textContent = String(internships.length);
       renderFeatured();
