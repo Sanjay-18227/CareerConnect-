@@ -113,26 +113,41 @@
   };
 
   var navActions = header ? header.querySelector('.nav-actions') : null;
-  var activeSession = window.CareerConnect.getStored('cc-demo-session', null);
-  if (navActions && activeSession && typeof activeSession === 'object') {
-    var loginLink = navActions.querySelector('.nav-login');
-    var accountLink = navActions.querySelector('.button');
-    if (loginLink) {
-      loginLink.textContent = 'Dashboard';
-      loginLink.href = 'dashboard.html';
-    }
-    if (accountLink) {
-      accountLink.textContent = 'Log out';
-      accountLink.href = 'login.html';
-      accountLink.addEventListener('click', function (event) {
-        event.preventDefault();
-        if (window.CareerConnect.removeStored('cc-demo-session')) {
-          window.CareerConnect.showToast('You have logged out of the demo session.');
-          window.setTimeout(function () { window.location.href = 'login.html'; }, 500);
-        }
-      });
-    }
-  }
+  if (navActions) fetch('/api/auth/me', { credentials: 'same-origin' })
+    .then(function (response) {
+      if (!response.ok) return null;
+      return response.json();
+    })
+    .then(function (result) {
+      if (!result || !result.user) return;
+      var loginLink = navActions.querySelector('.nav-login');
+      var accountLink = navActions.querySelector('.button');
+      if (loginLink) {
+        loginLink.textContent = 'Dashboard';
+        loginLink.href = 'dashboard.html';
+      }
+      if (accountLink) {
+        accountLink.textContent = 'Log out';
+        accountLink.href = 'login.html';
+        accountLink.addEventListener('click', function (event) {
+          event.preventDefault();
+          fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: '{}'
+          }).then(function (response) {
+            if (!response.ok) throw new Error('Could not log out.');
+            window.location.href = 'login.html';
+          }).catch(function (error) {
+            window.CareerConnect.showToast(error.message);
+          });
+        });
+      }
+    })
+    .catch(function (error) {
+      console.error('Could not check the current sign-in session.', error);
+    });
 
   document.querySelectorAll('[data-demo-action]').forEach(function (element) {
     element.addEventListener('click', function (event) {

@@ -1,23 +1,59 @@
 import csv
 from contextlib import contextmanager
+import hashlib
+import hmac
 import io
 import json
+import logging
 import os
+import re
+import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+from authlib.integrations.requests_client import OAuth2Session
+from authlib.integrations.base_client.errors import OAuthError
+from dotenv import load_dotenv
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
+from requests.exceptions import RequestException
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(ROOT, ".env"))
 DB_PATH = os.environ.get("CAREERCONNECT_DB", os.path.join(ROOT, "careerconnect.db"))
 ADMIN_TOKEN = os.environ.get("CAREERCONNECT_ADMIN_TOKEN", "")
+APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_REDIRECT_URI = os.environ.get(
+    "GOOGLE_REDIRECT_URI", APP_BASE_URL + "/auth/google/callback"
+)
+SESSION_COOKIE_NAME = "careerconnect_session"
+SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"
+SESSION_LIFETIME = 60 * 60 * 24 * 30
+GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+ACCOUNT_ROLES = {
+    "student": "Student",
+    "professor": "Professor",
+    "employer_recruiter": "Employer / Recruiter",
+    "career_services": "Career Services",
+}
+LOGGER = logging.getLogger("careerconnect")
 
 
 @contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 15000")
     conn.row_factory = sqlite3.Row
     try:
         with conn:
@@ -26,8 +62,40 @@ def db():
         conn.close()
 
 
-def init_db():
+def seed_public_catalog(source_path=None):
+    if source_path is None:
+        source_path = os.path.join(ROOT, "careerconnect.db")
+    if not os.path.isfile(source_path):
+        raise FileNotFoundError("Bundled public catalog database is missing")
+    if os.path.abspath(source_path) == os.path.abspath(DB_PATH):
+        return
+
+    source = sqlite3.connect(source_path)
+    try:
+        with db() as target:
+            for table in ("companies", "startups", "opportunities"):
+                cursor = source.execute("SELECT * FROM " + table)
+                columns = [description[0] for description in cursor.description]
+                rows = cursor.fetchall()
+                if not rows:
+                    continue
+                column_names = ", ".join('"%s"' % column for column in columns)
+                placeholders = ", ".join("?" for _ in columns)
+                target.executemany(
+                    "INSERT OR IGNORE INTO %s (%s) VALUES (%s)"
+                    % (table, column_names, placeholders),
+                    rows,
+                )
+    finally:
+        source.close()
+
+
+def init_db(seed_external_catalog=False, catalog_source_path=None):
+    database_is_new = not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0
+    database_directory = os.path.dirname(os.path.abspath(DB_PATH))
+    os.makedirs(database_directory, exist_ok=True)
     with db() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS companies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,7 +149,98 @@ def init_db():
             status TEXT DEFAULT 'pending',
             last_verified_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            role TEXT NOT NULL,
+            password_hash TEXT,
+            google_sub TEXT UNIQUE,
+            terms_accepted_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            expires_at TEXT NOT NULL,
+            oauth_state TEXT,
+            oauth_nonce TEXT,
+            pending_google_json TEXT
+        );
         """)
+    if database_is_new and seed_external_catalog:
+        seed_public_catalog(catalog_source_path)
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310000)
+    return "pbkdf2_sha256$310000$%s$%s" % (
+        salt.hex(), digest.hex()
+    )
+
+
+def verify_password(password, encoded):
+    try:
+        algorithm, rounds, salt_hex, digest_hex = encoded.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(rounds)
+        )
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def session_token_hash(token):
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def utc_timestamp():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def public_user(row):
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "name": row["name"],
+        "phone": row["phone"],
+        "role": row["role"],
+    }
+
+
+def valid_email(value):
+    return isinstance(value, str) and re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value.strip()) is not None
+
+
+def valid_phone(value):
+    return isinstance(value, str) and re.fullmatch(r"[+()\d.\-\s]{7,20}", value.strip()) is not None
+
+
+def resolve_google_account(conn, subject, email, email_verified):
+    if email_verified is not True:
+        raise PermissionError("Google email is not verified")
+    if not isinstance(subject, str) or not subject or not valid_email(email):
+        raise ValueError("Invalid Google account claims")
+    normalized_email = email.strip().lower()
+    user = conn.execute(
+        "SELECT id, email, name, phone, role, google_sub FROM users WHERE google_sub=?",
+        (subject,)
+    ).fetchone()
+    if user:
+        return user
+    user = conn.execute(
+        "SELECT id, email, name, phone, role, google_sub FROM users WHERE email=?",
+        (normalized_email,)
+    ).fetchone()
+    if user and user["google_sub"] and user["google_sub"] != subject:
+        raise ValueError("Email is linked to a different Google account")
+    if user:
+        conn.execute("UPDATE users SET google_sub=? WHERE id=?", (subject, user["id"]))
+    return user
 
 
 def json_bytes(payload, status=200):
@@ -94,7 +253,7 @@ def row_dict(row):
     if "skills" in item and isinstance(item["skills"], str):
         try:
             item["skills"] = json.loads(item["skills"])
-        except Exception:
+        except json.JSONDecodeError:
             item["skills"] = [s.strip() for s in item["skills"].split(",") if s.strip()]
     return item
 
@@ -189,13 +348,198 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.end_headers()
         self.wfile.write(body)
+
+    def send_json_with_cookie(self, payload, cookie, status=200):
+        status_code, body = json_bytes(payload, status)
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def session_cookie(self, token, max_age):
+        cookie = "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d" % (
+            SESSION_COOKIE_NAME, token, max_age
+        )
+        if SESSION_COOKIE_SECURE:
+            cookie += "; Secure"
+        return cookie
+
+    def clear_session_cookie(self):
+        cookie = "%s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" % SESSION_COOKIE_NAME
+        if SESSION_COOKIE_SECURE:
+            cookie += "; Secure"
+        return cookie
+
+    def request_session(self):
+        cookie_header = self.headers.get("Cookie", "")
+        try:
+            cookies = SimpleCookie()
+            cookies.load(cookie_header)
+        except CookieError:
+            return None, None
+        morsel = cookies.get(SESSION_COOKIE_NAME)
+        if not morsel:
+            return None, None
+        token = morsel.value
+        token_hash = session_token_hash(token)
+        with db() as conn:
+            session = conn.execute(
+                "SELECT * FROM auth_sessions WHERE token_hash=? AND CAST(expires_at AS INTEGER)>?",
+                (token_hash, int(time.time()))
+            ).fetchone()
+        return session, token_hash
+
+    def store_session(self, user_id=None, old_token_hash=None, oauth_state=None,
+                      oauth_nonce=None, expires_in=SESSION_LIFETIME):
+        token = secrets.token_urlsafe(32)
+        token_hash = session_token_hash(token)
+        expires_at = str(int(time.time()) + expires_in)
+        with db() as conn:
+            if old_token_hash:
+                conn.execute("DELETE FROM auth_sessions WHERE token_hash=?", (old_token_hash,))
+            conn.execute(
+                "INSERT INTO auth_sessions (token_hash, user_id, expires_at, oauth_state, oauth_nonce) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (token_hash, user_id, expires_at, oauth_state, oauth_nonce)
+            )
+        return token
+
+    def redirect(self, location, cookie=None):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+
+    def session_user(self, session):
+        if not session or session["user_id"] is None:
+            return None
+        with db() as conn:
+            return conn.execute(
+                "SELECT id, email, name, phone, role FROM users WHERE id=?",
+                (session["user_id"],)
+            ).fetchone()
+
+    def google_auth_start(self):
+        if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+            return self.send_json({"error": "Google sign-in is not configured"}, 503)
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        token = self.store_session(oauth_state=state, oauth_nonce=nonce, expires_in=600)
+        oauth = OAuth2Session(
+            GOOGLE_CLIENT_ID,
+            GOOGLE_CLIENT_SECRET,
+            scope="openid email profile",
+            redirect_uri=GOOGLE_REDIRECT_URI,
+        )
+        authorization_url, _ = oauth.create_authorization_url(
+            GOOGLE_AUTHORIZATION_ENDPOINT, state=state, nonce=nonce
+        )
+        self.redirect(authorization_url, self.session_cookie(token, 600))
+
+    def google_auth_callback(self):
+        if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+            return self.send_json({"error": "Google sign-in is not configured"}, 503)
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if params.get("error"):
+            return self.redirect("/login.html?google=cancelled")
+        state = params.get("state", [""])[0]
+        code = params.get("code", [""])[0]
+        session, old_token_hash = self.request_session()
+        if (not session or not state or not code or not session["oauth_state"] or
+                not hmac.compare_digest(session["oauth_state"], state)):
+            return self.send_json({"error": "Google sign-in state is invalid or expired"}, 400)
+        nonce = session["oauth_nonce"]
+        with db() as conn:
+            conn.execute(
+                "UPDATE auth_sessions SET oauth_state=NULL, oauth_nonce=NULL "
+                "WHERE token_hash=?",
+                (old_token_hash,)
+            )
+        try:
+            oauth = OAuth2Session(
+                GOOGLE_CLIENT_ID,
+                GOOGLE_CLIENT_SECRET,
+                scope="openid email profile",
+                redirect_uri=GOOGLE_REDIRECT_URI,
+            )
+            token = oauth.fetch_token(
+                GOOGLE_TOKEN_ENDPOINT,
+                authorization_response=APP_BASE_URL + self.path,
+                timeout=15,
+            )
+            claims = id_token.verify_oauth2_token(
+                token.get("id_token", ""),
+                GoogleRequest(),
+                GOOGLE_CLIENT_ID,
+            )
+            if not nonce or not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+                return self.send_json({"error": "Google sign-in nonce is invalid"}, 401)
+            if claims.get("email_verified") is not True:
+                return self.send_json({"error": "Google must verify your email before sign-in"}, 403)
+            subject = claims.get("sub")
+            email = claims.get("email")
+            name = claims.get("name") or ""
+            if not isinstance(subject, str) or not subject or not valid_email(email):
+                return self.send_json({"error": "Google returned an invalid account"}, 400)
+        except (OAuthError, GoogleAuthError, RequestException, OSError, ValueError,
+                KeyError, TypeError) as error:
+            LOGGER.warning("Google sign-in verification failed: %s", error)
+            return self.send_json({"error": "Google sign-in could not be verified"}, 502)
+
+        try:
+            with db() as conn:
+                user = resolve_google_account(
+                    conn, subject, email, claims.get("email_verified")
+                )
+                if user is None:
+                    conn.execute(
+                        "UPDATE auth_sessions SET pending_google_json=? WHERE token_hash=?",
+                        (json.dumps({"sub": subject, "email": email.strip().lower(),
+                                     "name": name, "email_verified": True}),
+                         old_token_hash)
+                    )
+                    return self.redirect("/register.html?google=complete")
+        except sqlite3.IntegrityError:
+            return self.send_json({"error": "This Google account could not be linked"}, 409)
+        except ValueError:
+            return self.send_json({"error": "This email is linked to a different Google account"}, 409)
+
+        token = self.store_session(user_id=user["id"], old_token_hash=old_token_hash)
+        return self.redirect("/dashboard.html", self.session_cookie(token, SESSION_LIFETIME))
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         params = urllib.parse.parse_qs(parsed.query)
+        if path == "/auth/google":
+            return self.google_auth_start()
+        if path == "/auth/google/callback":
+            return self.google_auth_callback()
+        if path == "/api/auth/me":
+            session, _ = self.request_session()
+            user = self.session_user(session)
+            if not user:
+                return self.send_json({"error": "Sign-in required"}, 401)
+            return self.send_json({"user": public_user(user)})
+        if path == "/api/auth/google/pending":
+            session, _ = self.request_session()
+            if not session or not session["pending_google_json"]:
+                return self.send_json({"error": "No Google signup is pending"}, 401)
+            pending = json.loads(session["pending_google_json"])
+            return self.send_json({"name": pending["name"], "email": pending["email"]})
         if path == "/api/status":
             return self.send_json({"ok": True, "admin_configured": bool(ADMIN_TOKEN)})
         if path == "/api/jobs":
@@ -223,8 +567,8 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def api_opportunities(self, category, params):
-        q = (params.get("q", [""])[0]).lower()
-        location = (params.get("location", [""])[0]).lower()
+        q = (params.get("q", [""])[0]).strip().lower()[:120]
+        location = (params.get("location", [""])[0]).strip().lower()[:120]
         with db() as conn:
             rows = conn.execute(
                 "SELECT * FROM opportunities WHERE category=? AND status='approved' AND verified=1 ORDER BY posting_date DESC",
@@ -233,30 +577,200 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         result = []
         for row in rows:
             item = row_dict(row)
-            searchable = " ".join([
-                item.get("title", ""), item.get("company", ""), item.get("category", ""),
-                item.get("location", ""), " ".join(item.get("skills", []))
-            ]).lower()
+            fields = [
+                item.get("title"), item.get("company"), item.get("category"),
+                item.get("location")
+            ]
+            skills = item.get("skills")
+            if isinstance(skills, list):
+                fields.extend(skills)
+            elif skills:
+                fields.append(skills)
+            searchable = " ".join(str(value) for value in fields if value is not None).lower()
             if q and q not in searchable:
                 continue
             if location and location not in searchable:
                 continue
             result.append(item)
-        return self.send_json(result)
+        if "limit" not in params and "offset" not in params:
+            return self.send_json(result)
+        try:
+            limit = max(1, min(100, int(params.get("limit", ["100"])[0])))
+            offset = max(0, int(params.get("offset", ["0"])[0]))
+        except ValueError:
+            return self.send_json({"error": "limit and offset must be integers"}, 400)
+        return self.send_json({"items": result[offset:offset + limit], "total": len(result), "limit": limit, "offset": offset})
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.send_json({"error": "Invalid Content-Length header"}, 400)
+            return None
+        if length < 0:
+            self.send_json({"error": "Invalid Content-Length header"}, 400)
+            return None
+        if length > 2_000_000:
+            self.send_json({"error": "Request body is too large"}, 413)
+            return None
         if not length:
             return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+            self.send_json({"error": "Content-Type must be application/json"}, 415)
+            return None
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self.send_json({"error": "Request body must contain valid JSON"}, 400)
+            return None
+        if not isinstance(payload, dict):
+            self.send_json({"error": "JSON request body must be an object"}, 400)
+            return None
+        return payload
+
+    def register_password_user(self, payload):
+        name = payload.get("name")
+        email = payload.get("email")
+        phone = payload.get("phone")
+        role = payload.get("role")
+        password = payload.get("password")
+        if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 200 or
+                not valid_email(email) or not valid_phone(phone) or
+                not isinstance(password, str) or not 8 <= len(password) <= 1024):
+            return self.send_json({"error": "Enter a name, valid email and phone, and a password of 8 to 1024 characters"}, 400)
+        if not isinstance(role, str) or role not in ACCOUNT_ROLES:
+            return self.send_json({"error": "Choose a valid account role"}, 400)
+        if payload.get("terms_accepted") is not True:
+            return self.send_json({"error": "Accept the terms to create an account"}, 400)
+        now = utc_timestamp()
+        try:
+            with db() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO users (email, name, phone, role, password_hash, terms_accepted_at, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (email.strip().lower(), name.strip(), phone.strip(), role,
+                     hash_password(password), now, now)
+                )
+                user = conn.execute(
+                    "SELECT id, email, name, phone, role FROM users WHERE id=?",
+                    (cursor.lastrowid,)
+                ).fetchone()
+        except sqlite3.IntegrityError:
+            return self.send_json({"error": "An account with that email already exists"}, 409)
+        remember = payload.get("remember") is True
+        lifetime = SESSION_LIFETIME if remember else 60 * 60 * 24
+        token = self.store_session(user_id=user["id"], expires_in=lifetime)
+        return self.send_json_with_cookie(
+            {"user": public_user(user)}, self.session_cookie(token, lifetime), 201
+        )
+
+    def login_password_user(self, payload):
+        email = payload.get("email")
+        password = payload.get("password")
+        if not valid_email(email) or not isinstance(password, str):
+            return self.send_json({"error": "Invalid email or password"}, 401)
+        with db() as conn:
+            user = conn.execute(
+                "SELECT id, email, name, phone, role, password_hash FROM users WHERE email=?",
+                (email.strip().lower(),)
+            ).fetchone()
+        if not user or not user["password_hash"] or not verify_password(password, user["password_hash"]):
+            return self.send_json({"error": "Invalid email or password"}, 401)
+        remember = payload.get("remember") is True
+        lifetime = SESSION_LIFETIME if remember else 60 * 60 * 24
+        token = self.store_session(user_id=user["id"], expires_in=lifetime)
+        return self.send_json_with_cookie(
+            {"user": public_user(user)}, self.session_cookie(token, lifetime)
+        )
+
+    def complete_google_signup(self, payload):
+        session, old_token_hash = self.request_session()
+        if not session or not session["pending_google_json"]:
+            return self.send_json({"error": "No Google signup is pending"}, 401)
+        pending = json.loads(session["pending_google_json"])
+        name = payload.get("name")
+        phone = payload.get("phone")
+        role = payload.get("role")
+        if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 200 or
+                not valid_phone(phone) or not isinstance(role, str) or role not in ACCOUNT_ROLES):
+            return self.send_json({"error": "Enter your name, a valid phone number, and an account role"}, 400)
+        if payload.get("terms_accepted") is not True:
+            return self.send_json({"error": "Accept the terms to create an account"}, 400)
+        if pending.get("email_verified") is not True:
+            return self.send_json({"error": "Google must verify your email before account creation"}, 403)
+        now = utc_timestamp()
+        try:
+            with db() as conn:
+                user = conn.execute(
+                    "SELECT id, email, name, phone, role, google_sub FROM users WHERE google_sub=?",
+                    (pending["sub"],)
+                ).fetchone()
+                if user is None:
+                    user = conn.execute(
+                        "SELECT id, email, name, phone, role, google_sub FROM users WHERE email=?",
+                        (pending["email"],)
+                    ).fetchone()
+                    if user and user["google_sub"] and user["google_sub"] != pending["sub"]:
+                        return self.send_json({"error": "This email is linked to a different Google account"}, 409)
+                    if user:
+                        conn.execute("UPDATE users SET google_sub=? WHERE id=?",
+                                     (pending["sub"], user["id"]))
+                    else:
+                        cursor = conn.execute(
+                            "INSERT INTO users (email, name, phone, role, google_sub, terms_accepted_at, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (pending["email"], name.strip(), phone.strip(), role,
+                             pending["sub"], now, now)
+                        )
+                        user = conn.execute(
+                            "SELECT id, email, name, phone, role FROM users WHERE id=?",
+                            (cursor.lastrowid,)
+                        ).fetchone()
+        except sqlite3.IntegrityError:
+            return self.send_json({"error": "An account with that email already exists"}, 409)
+        token = self.store_session(
+            user_id=user["id"], old_token_hash=old_token_hash
+        )
+        return self.send_json_with_cookie(
+            {"user": public_user(user)},
+            self.session_cookie(token, SESSION_LIFETIME),
+            201,
+        )
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/auth/register":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.register_password_user(payload)
+        if parsed.path == "/api/auth/login":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.login_password_user(payload)
+        if parsed.path == "/api/auth/google/complete":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.complete_google_signup(payload)
+        if parsed.path == "/api/auth/logout":
+            _, token_hash = self.request_session()
+            if token_hash:
+                with db() as conn:
+                    conn.execute("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
+            return self.send_json_with_cookie(
+                {"ok": True}, self.clear_session_cookie()
+            )
         if parsed.path == "/api/admin/import-csv":
             if not authorized(self.headers):
                 return self.send_json({"error": "Admin authorization required"}, 401)
             payload = self.read_json()
+            if payload is None:
+                return
             text = payload.get("csv", "")
+            if not isinstance(text, str):
+                return self.send_json({"error": "csv must be a string"}, 400)
             reader = csv.DictReader(io.StringIO(text))
             required_columns = {"category", "title", "company", "application_url", "source_url"}
             if not reader.fieldnames or not required_columns.issubset(set(reader.fieldnames)):
@@ -308,22 +822,37 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             try:
                 imported = sync_remotive()
                 return self.send_json({"imported": imported, "source": "Remotive"})
-            except Exception as error:
-                return self.send_json({"error": str(error)}, 502)
+            except (OSError, ValueError, urllib.error.URLError) as error:
+                LOGGER.warning("Opportunity refresh failed: %s", error)
+                return self.send_json({"error": "Could not refresh opportunities from the source"}, 502)
         if parsed.path == "/api/admin/verify":
             if not authorized(self.headers):
                 return self.send_json({"error": "Admin authorization required"}, 401)
             payload = self.read_json()
+            if payload is None:
+                return
+            opportunity_id = payload.get("id")
+            if not isinstance(opportunity_id, str) or not opportunity_id.strip():
+                return self.send_json({"error": "A valid opportunity id is required"}, 400)
             with db() as conn:
-                conn.execute("UPDATE opportunities SET status='approved', verified=1, last_verified_at=? WHERE id=?",
-                             (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), payload.get("id")))
+                result = conn.execute("UPDATE opportunities SET status='approved', verified=1, last_verified_at=? WHERE id=?",
+                                      (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), opportunity_id))
+            if result.rowcount == 0:
+                return self.send_json({"error": "Opportunity not found"}, 404)
             return self.send_json({"ok": True})
         if parsed.path == "/api/admin/reject":
             if not authorized(self.headers):
                 return self.send_json({"error": "Admin authorization required"}, 401)
             payload = self.read_json()
+            if payload is None:
+                return
+            opportunity_id = payload.get("id")
+            if not isinstance(opportunity_id, str) or not opportunity_id.strip():
+                return self.send_json({"error": "A valid opportunity id is required"}, 400)
             with db() as conn:
-                conn.execute("UPDATE opportunities SET status='rejected', verified=0 WHERE id=?", (payload.get("id"),))
+                result = conn.execute("UPDATE opportunities SET status='rejected', verified=0 WHERE id=?", (opportunity_id,))
+            if result.rowcount == 0:
+                return self.send_json({"error": "Opportunity not found"}, 404)
             return self.send_json({"ok": True})
         return self.send_json({"error": "Not found"}, 404)
 
@@ -334,16 +863,28 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": "Admin authorization required"}, 401)
             opportunity_id = urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1])
             payload = self.read_json()
+            if payload is None:
+                return
             fields = ("title", "company", "location", "work_mode", "experience", "employment_type",
                       "salary_label", "description", "application_url", "posting_date", "deadline",
                       "source_url", "status")
             values = {field: payload.get(field) for field in fields if field in payload}
             if not values:
                 return self.send_json({"error": "No editable fields supplied"}, 400)
+            if any(value is not None and not isinstance(value, str) for value in values.values()):
+                return self.send_json({"error": "Editable values must be strings or null"}, 400)
+            if any(isinstance(value, str) and len(value) > 10000 for value in values.values()):
+                return self.send_json({"error": "Editable values must not exceed 10000 characters"}, 400)
+            if "status" in values and values["status"] not in ("pending", "approved", "rejected"):
+                return self.send_json({"error": "Status must be pending, approved, or rejected"}, 400)
+            if "status" in values:
+                values["verified"] = 1 if values["status"] == "approved" else 0
             assignments = ", ".join(field + "=?" for field in values)
             args = list(values.values()) + [opportunity_id]
             with db() as conn:
-                conn.execute("UPDATE opportunities SET " + assignments + " WHERE id=?", args)
+                result = conn.execute("UPDATE opportunities SET " + assignments + " WHERE id=?", args)
+            if result.rowcount == 0:
+                return self.send_json({"error": "Opportunity not found"}, 404)
             return self.send_json({"ok": True})
         return self.send_json({"error": "Not found"}, 404)
 
@@ -353,20 +894,20 @@ def start_refresh_loop():
         while True:
             try:
                 sync_remotive()
-            except Exception:
-                pass
+            except (OSError, ValueError, urllib.error.URLError) as error:
+                LOGGER.warning("Scheduled opportunity refresh failed: %s", error)
             time.sleep(6 * 60 * 60)
     threading.Thread(target=run, daemon=True).start()
 
 
 if __name__ == "__main__":
-    init_db()
+    init_db(seed_external_catalog=bool(os.environ.get("CAREERCONNECT_DB")))
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "127.0.0.1")
     try:
         sync_remotive()
-    except Exception:
-        pass
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        LOGGER.warning("Initial opportunity refresh failed: %s", error)
     start_refresh_loop()
-    print("CareerConnect server running at http://127.0.0.1:%d" % port)
+    print("CareerConnect server listening on %s:%d" % (host, port))
     ThreadingHTTPServer((host, port), CareerConnectHandler).serve_forever()

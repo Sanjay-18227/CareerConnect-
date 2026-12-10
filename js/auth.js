@@ -22,6 +22,28 @@
   function validEmail(value) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
   }
+  var accountRoles = ['student', 'professor', 'employer_recruiter', 'career_services'];
+  function requestJson(path, options) {
+    options = options || {};
+    options.credentials = 'same-origin';
+    options.headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+    return fetch(path, options).then(function (response) {
+      return response.json().then(function (payload) {
+        if (!response.ok) throw new Error(payload.error || 'The request could not be completed.');
+        return payload;
+      });
+    });
+  }
+  function saveSignedInUser(user) {
+    var profile = cc.getStored('cc-demo-profile', {});
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) profile = {};
+    profile.id = user.id;
+    profile.name = user.name;
+    profile.email = user.email;
+    profile.phone = user.phone;
+    profile.role = user.role;
+    return cc.setStored('cc-demo-profile', profile);
+  }
 
   var login = document.getElementById('login-form');
   if (login) login.addEventListener('submit', function (event) {
@@ -35,31 +57,69 @@
       login.querySelector('[aria-invalid="true"]').focus();
       return;
     }
-    var profile = cc.getStored('cc-demo-profile', {});
-    if (!profile || typeof profile !== 'object') profile = {};
-    profile.email = email.value.trim();
-    if (!profile.name) profile.name = email.value.trim().split('@')[0];
-    if (!cc.setStored('cc-demo-profile', profile)) return;
-    if (!cc.setStored('cc-demo-session', { email: profile.email, remember: Boolean(login.elements.remember.checked), signedInAt: new Date().toISOString() })) return;
-    cc.showToast('Demo sign-in complete. No real authentication service is connected.');
-    window.setTimeout(function () { window.location.href = 'dashboard.html'; }, 650);
+    var submit = login.querySelector('[type="submit"]');
+    submit.disabled = true;
+    requestJson('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: email.value.trim(),
+        password: password.value,
+        remember: Boolean(login.elements.remember.checked)
+      })
+    }).then(function (result) {
+      if (!saveSignedInUser(result.user)) return;
+      cc.showToast('You are signed in.');
+      window.setTimeout(function () { window.location.href = 'dashboard.html'; }, 350);
+    }).catch(function (requestError) {
+      cc.showToast(requestError.message);
+    }).then(function () {
+      submit.disabled = false;
+    });
   });
 
   var register = document.getElementById('register-form');
+  var googleCompletion = new URLSearchParams(window.location.search).get('google') === 'complete';
+  if (register && googleCompletion) {
+    var googleButton = document.querySelector('.google-sign-in');
+    var googleName = register.elements.name;
+    var googleEmail = register.elements.email;
+    register.querySelector('#register-password').closest('.field').hidden = true;
+    register.querySelector('#register-confirm').closest('.field').hidden = true;
+    if (googleButton) googleButton.hidden = true;
+    register.querySelector('[type="submit"]').textContent = 'Complete account';
+    requestJson('/api/auth/google/pending').then(function (pending) {
+      googleName.value = pending.name || '';
+      googleEmail.value = pending.email;
+      googleEmail.readOnly = true;
+      var authPanel = register.closest('.auth-panel');
+      authPanel.querySelector('h1').textContent = 'Complete your account';
+      register.previousElementSibling.textContent =
+        'Confirm your name, add a phone number, and accept the terms to finish creating your account.';
+    }).catch(function (requestError) {
+      cc.showToast(requestError.message);
+      window.setTimeout(function () { window.location.href = 'login.html'; }, 1200);
+    });
+  }
   if (register) register.addEventListener('submit', function (event) {
     event.preventDefault();
     var name = register.elements.name;
     var email = register.elements.email;
     var phone = register.elements.phone;
+    var role = register.elements.role;
     var password = register.elements.password;
     var confirm = register.elements.confirm;
     var valid = true;
-    [[name, name.value.trim() ? '' : 'Enter your full name.'],
-      [email, validEmail(email.value) ? '' : 'Enter a valid email address.'],
+    var entries = [
+      [name, name.value.trim() ? '' : 'Enter your full name.'],
       [phone, /^[+()\d.\-\s]{7,20}$/.test(phone.value.trim()) ? '' : 'Enter a valid phone number.'],
-      [password, password.value.length >= 8 ? '' : 'Use at least 8 characters.'],
-      [confirm, confirm.value === password.value && confirm.value ? '' : 'Passwords must match.']
-    ].forEach(function (entry) {
+      [role, accountRoles.indexOf(role.value) >= 0 ? '' : 'Choose an account role.']
+    ];
+    if (!googleCompletion) {
+      entries.push([email, validEmail(email.value) ? '' : 'Enter a valid email address.']);
+      entries.push([password, password.value.length >= 8 ? '' : 'Use at least 8 characters.']);
+      entries.push([confirm, confirm.value === password.value && confirm.value ? '' : 'Passwords must match.']);
+    }
+    entries.forEach(function (entry) {
       error(entry[0], entry[1]);
       if (entry[1]) valid = false;
     });
@@ -78,11 +138,33 @@
       if (invalid) invalid.focus();
       return;
     }
-    var profile = { name: name.value.trim(), email: email.value.trim(), phone: phone.value.trim(), location: '', skills: '', portfolio: '' };
-    if (!cc.setStored('cc-demo-profile', profile)) return;
-    if (!cc.setStored('cc-demo-session', { email: profile.email, remember: true, signedInAt: new Date().toISOString() })) return;
-    cc.showToast('Demo profile saved in this browser. No real account was created.');
-    window.setTimeout(function () { window.location.href = 'dashboard.html'; }, 650);
+    var requestBody = googleCompletion ? {
+      name: name.value.trim(),
+      phone: phone.value.trim(),
+      role: role.value,
+      terms_accepted: terms.checked
+    } : {
+      name: name.value.trim(),
+      email: email.value.trim(),
+      phone: phone.value.trim(),
+      role: role.value,
+      password: password.value,
+      terms_accepted: terms.checked
+    };
+    var submit = register.querySelector('[type="submit"]');
+    submit.disabled = true;
+    requestJson(googleCompletion ? '/api/auth/google/complete' : '/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(requestBody)
+    }).then(function (result) {
+      if (!saveSignedInUser(result.user)) return;
+      cc.showToast('Your account is ready.');
+      window.setTimeout(function () { window.location.href = 'dashboard.html'; }, 350);
+    }).catch(function (requestError) {
+      cc.showToast(requestError.message);
+    }).then(function () {
+      submit.disabled = false;
+    });
   });
 
   var profileForm = document.getElementById('profile-form');
@@ -120,19 +202,17 @@
       portfolio: portfolio.value.trim()
     };
     if (!cc.setStored('cc-demo-profile', profile)) return;
-    var session = cc.getStored('cc-demo-session', null);
-    if (session && typeof session === 'object') {
-      session.email = profile.email;
-      if (!cc.setStored('cc-demo-session', session)) return;
-    }
     if (typeof cc.renderDashboard === 'function') cc.renderDashboard();
     cc.showToast('Your demo profile was updated in this browser.');
   });
 
   var logout = document.getElementById('logout-button');
   if (logout) logout.addEventListener('click', function () {
-    if (!cc.removeStored('cc-demo-session')) return;
-    cc.showToast('You have logged out of the demo session.');
-    window.setTimeout(function () { window.location.href = 'login.html'; }, 500);
+    requestJson('/api/auth/logout', { method: 'POST', body: '{}' }).then(function () {
+      cc.showToast('You have logged out.');
+      window.setTimeout(function () { window.location.href = 'login.html'; }, 500);
+    }).catch(function (requestError) {
+      cc.showToast(requestError.message);
+    });
   });
 }());
