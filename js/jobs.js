@@ -8,7 +8,9 @@
   cc.jobs = jobs;
   fetch('/api/jobs')
     .then(function (response) { if (!response.ok) throw new Error('Could not load jobs'); return response.json(); })
-    .then(function (records) {
+    .then(function (payload) {
+      var records = Array.isArray(payload) ? payload : payload && payload.items;
+      if (!Array.isArray(records)) throw new Error('Invalid jobs response');
       jobs = records.map(function (record) {
         return {
           id: record.id,

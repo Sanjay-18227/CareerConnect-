@@ -6,7 +6,9 @@
   cc.internships = internships;
   fetch('/api/internships')
     .then(function (response) { if (!response.ok) throw new Error('Could not load internships'); return response.json(); })
-    .then(function (records) {
+    .then(function (payload) {
+      var records = Array.isArray(payload) ? payload : payload && payload.items;
+      if (!Array.isArray(records)) throw new Error('Invalid internships response');
       internships = records.map(function (record) {
         return {
           id: record.id,

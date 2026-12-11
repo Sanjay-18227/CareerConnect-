@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap');
 
 :root {
   --white: #fff;
@@ -10,7 +10,7 @@
   --accent-dark: #244bd3;
   --violet: #7257e8;
   --green: #16a36a;
-  --font-heading: 'Manrope', 'Segoe UI', sans-serif;
+  --font-heading: 'Outfit', 'Segoe UI', sans-serif;
   --font-body: 'DM Sans', 'Segoe UI', sans-serif;
   --border: #e7ecf3;
   --shadow: 0 16px 40px rgba(27, 44, 80, .08);
@@ -36,7 +36,7 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }
 :focus-visible { outline: 3px solid rgba(49, 94, 251, .32); outline-offset: 3px; }
 .container { width: min(var(--content), calc(100% - 48px)); margin-inline: auto; }
-.section { padding: 82px 0; }
+.section { padding: 25px 0; }
 .section-soft { background: var(--surface); }
 .eyebrow {
   display: inline-flex; align-items: center; gap: 8px; color: var(--accent);
@@ -54,7 +54,7 @@ p { margin: 0; }
 .button {
   min-height: 46px; display: inline-flex; align-items: center; justify-content: center; gap: 9px;
   padding: 0 20px; border: 1px solid transparent; border-radius: 10px;
-  background: var(--accent); color: var(--white); font-weight: 700;
+  background: #1517cc; color: var(--white); font-weight: 700;
   transition: background .2s, transform .2s, box-shadow .2s;
 }
 .button:hover { background: var(--accent-dark); box-shadow: 0 8px 18px rgba(49, 94, 251, .2); transform: translateY(-1px); }
