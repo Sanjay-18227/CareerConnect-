@@ -37,6 +37,11 @@ GOOGLE_REDIRECT_URI = os.environ.get(
 )
 SESSION_COOKIE_NAME = "careerconnect_session"
 SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"
+ALLOWED_ORIGINS = {
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("CAREERCONNECT_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+}
 SESSION_LIFETIME = 60 * 60 * 24 * 30
 GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -372,9 +377,17 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
 
+    def add_cors_headers(self):
+        origin = self.headers.get("Origin")
+        if origin and origin.rstrip("/") in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin.rstrip("/"))
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Vary", "Origin")
+
     def send_json(self, payload, status=200):
         status_code, body = json_bytes(payload, status)
         self.send_response(status_code)
+        self.add_cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -387,6 +400,7 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
     def send_json_with_cookie(self, payload, cookie, status=200):
         status_code, body = json_bytes(payload, status)
         self.send_response(status_code)
+        self.add_cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -398,15 +412,19 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def session_cookie(self, token, max_age):
-        cookie = "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d" % (
-            SESSION_COOKIE_NAME, token, max_age
+        same_site = "None" if ALLOWED_ORIGINS else "Lax"
+        cookie = "%s=%s; Path=/; HttpOnly; SameSite=%s; Max-Age=%d" % (
+            SESSION_COOKIE_NAME, token, same_site, max_age
         )
         if SESSION_COOKIE_SECURE:
             cookie += "; Secure"
         return cookie
 
     def clear_session_cookie(self):
-        cookie = "%s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" % SESSION_COOKIE_NAME
+        same_site = "None" if ALLOWED_ORIGINS else "Lax"
+        cookie = "%s=; Path=/; HttpOnly; SameSite=%s; Max-Age=0" % (
+            SESSION_COOKIE_NAME, same_site
+        )
         if SESSION_COOKIE_SECURE:
             cookie += "; Secure"
         return cookie
@@ -447,6 +465,7 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
 
     def redirect(self, location, cookie=None):
         self.send_response(303)
+        self.add_cors_headers()
         self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")
         if cookie:
@@ -813,6 +832,19 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             self.session_cookie(token, SESSION_LIFETIME),
             201,
         )
+
+    def do_OPTIONS(self):
+        origin = self.headers.get("Origin")
+        if origin and origin.rstrip("/") in ALLOWED_ORIGINS:
+            self.send_response(204)
+            self.add_cors_headers()
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Content-Length", "0")
+        else:
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)

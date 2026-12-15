@@ -30,6 +30,7 @@ CAREERCONNECT_DB=/data/careerconnect.db
 APP_BASE_URL=https://YOUR-RAILWAY-DOMAIN
 GOOGLE_REDIRECT_URI=https://YOUR-RAILWAY-DOMAIN/auth/google/callback
 SESSION_COOKIE_SECURE=true
+CAREERCONNECT_ALLOWED_ORIGINS=https://sanjay-18227.github.io
 GOOGLE_CLIENT_ID=your Google OAuth client ID
 GOOGLE_CLIENT_SECRET=your Google OAuth client secret
 ```
@@ -54,6 +55,19 @@ The Pages workflow publishes the HTML, CSS, JavaScript, and assets only. It
 does not publish the Python server, `.env`, or SQLite database. GitHub Pages
 cannot run this project's API, password/Google authentication, sessions, or
 live opportunity data; use the Railway application for those features.
+
+Set the GitHub Actions repository variable `CAREERCONNECT_API_BASE` to the
+public HTTPS Railway URL, for example:
+
+```text
+https://careerconnect-production.up.railway.app
+```
+
+Add the Pages origin to the Railway variable
+`CAREERCONNECT_ALLOWED_ORIGINS=https://sanjay-18227.github.io`. Google OAuth
+must use the Railway callback URL, while browser pages remain hosted by GitHub
+Pages. Without this backend URL, Google sign-in is intentionally unavailable
+instead of sending users to a Pages 404.
 
 In the repository settings, enable **Pages** with **GitHub Actions** as the
 build and deployment source. The workflow publishes on pushes to `main` or

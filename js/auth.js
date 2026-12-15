@@ -3,6 +3,19 @@
   var cc = window.CareerConnect;
   if (!cc) return;
 
+  document.querySelectorAll('.google-sign-in').forEach(function (button) {
+    if (cc.apiBase) {
+      button.href = cc.apiUrl('/auth/google');
+    } else {
+      button.href = '#';
+      button.setAttribute('aria-disabled', 'true');
+      button.addEventListener('click', function (event) {
+        event.preventDefault();
+        cc.showToast('Google login needs the public Railway backend URL.');
+      });
+    }
+  });
+
   document.querySelectorAll('[data-password-toggle]').forEach(function (button) {
     button.addEventListener('click', function () {
       var input = button.parentElement.querySelector('input');
@@ -25,9 +38,9 @@
   var accountRoles = ['student', 'professor', 'employer_recruiter', 'career_services'];
   function requestJson(path, options) {
     options = options || {};
-    options.credentials = 'same-origin';
+    options.credentials = 'include';
     options.headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
-    return fetch(path, options).then(function (response) {
+    return fetch(cc.apiUrl(path), options).then(function (response) {
       return response.json().then(function (payload) {
         if (!response.ok) throw new Error(payload.error || 'The request could not be completed.');
         return payload;

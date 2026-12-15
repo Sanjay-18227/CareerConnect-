@@ -60,6 +60,14 @@
 
   var toastTimer;
   window.CareerConnect = {
+    apiBase: (function () {
+      var meta = document.querySelector('meta[name="careerconnect-api-base"]');
+      var value = meta ? meta.getAttribute('content') : '';
+      return value ? value.replace(/\/$/, '') : '';
+    })(),
+    apiUrl: function (path) {
+      return (window.CareerConnect.apiBase || '') + path;
+    },
     companyLogoPath: function (name) {
       var logos = {
         Google: 'google.svg',
@@ -113,7 +121,7 @@
   };
 
   var navActions = header ? header.querySelector('.nav-actions') : null;
-  if (navActions) fetch('/api/auth/me', { credentials: 'same-origin' })
+  if (navActions) fetch(window.CareerConnect.apiUrl('/api/auth/me'), { credentials: 'include' })
     .then(function (response) {
       if (!response.ok) return null;
       return response.json();
@@ -131,10 +139,10 @@
         accountLink.href = 'login.html';
         accountLink.addEventListener('click', function (event) {
           event.preventDefault();
-          fetch('/api/auth/logout', {
+          fetch(window.CareerConnect.apiUrl('/api/auth/logout'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin',
+            credentials: 'include',
             body: '{}'
           }).then(function (response) {
             if (!response.ok) throw new Error('Could not log out.');

@@ -24,6 +24,8 @@ jobs:
           python-version: "3.12"
       - uses: actions/configure-pages@v5
       - run: python scripts/build_pages.py
+        env:
+          CAREERCONNECT_API_BASE: ${{ vars.CAREERCONNECT_API_BASE }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/pages
