@@ -42,6 +42,11 @@
     profile.email = user.email;
     profile.phone = user.phone;
     profile.role = user.role;
+    profile.date_of_birth = user.date_of_birth || profile.date_of_birth;
+    profile.gender = user.gender || profile.gender;
+    profile.location = user.location || profile.location;
+    profile.address = user.address || profile.address;
+    profile.location_accuracy = user.location_accuracy || profile.location_accuracy;
     return cc.setStored('cc-demo-profile', profile);
   }
 
@@ -106,13 +111,17 @@
     var email = register.elements.email;
     var phone = register.elements.phone;
     var role = register.elements.role;
+    var dateOfBirth = register.elements.date_of_birth;
+    var gender = register.elements.gender;
     var password = register.elements.password;
     var confirm = register.elements.confirm;
     var valid = true;
     var entries = [
       [name, name.value.trim() ? '' : 'Enter your full name.'],
       [phone, /^[+()\d.\-\s]{7,20}$/.test(phone.value.trim()) ? '' : 'Enter a valid phone number.'],
-      [role, accountRoles.indexOf(role.value) >= 0 ? '' : 'Choose an account role.']
+      [role, accountRoles.indexOf(role.value) >= 0 ? '' : 'Choose an account role.'],
+      [dateOfBirth, dateOfBirth.value ? '' : 'Enter your date of birth.'],
+      [gender, ['male', 'female'].indexOf(gender.value) >= 0 ? '' : 'Choose Male or Female.']
     ];
     if (!googleCompletion) {
       entries.push([email, validEmail(email.value) ? '' : 'Enter a valid email address.']);
@@ -142,12 +151,16 @@
       name: name.value.trim(),
       phone: phone.value.trim(),
       role: role.value,
+      date_of_birth: dateOfBirth.value,
+      gender: gender.value,
       terms_accepted: terms.checked
     } : {
       name: name.value.trim(),
       email: email.value.trim(),
       phone: phone.value.trim(),
       role: role.value,
+      date_of_birth: dateOfBirth.value,
+      gender: gender.value,
       password: password.value,
       terms_accepted: terms.checked
     };
@@ -168,16 +181,49 @@
   });
 
   var profileForm = document.getElementById('profile-form');
+  if (profileForm) {
+    var locationButton = document.getElementById('profile-use-location');
+    if (locationButton) locationButton.addEventListener('click', function () {
+      var status = document.getElementById('profile-location-status');
+      if (!navigator.geolocation) {
+        if (status) status.textContent = 'This browser does not support accurate location access.';
+        cc.showToast('Location services are not available in this browser.');
+        return;
+      }
+      locationButton.disabled = true;
+      if (status) status.textContent = 'Getting your current location…';
+      navigator.geolocation.getCurrentPosition(function (position) {
+        var coords = position.coords;
+        profileForm.elements.location.value =
+          'Lat ' + coords.latitude.toFixed(6) + ', Long ' + coords.longitude.toFixed(6);
+        profileForm.elements.location_accuracy.value =
+          'Coordinates: ' + coords.latitude.toFixed(6) + ', ' + coords.longitude.toFixed(6) +
+          ' (accuracy within ' + Math.round(coords.accuracy) + ' m)';
+        if (status) status.textContent =
+          'Location captured with ' + Math.round(coords.accuracy) + ' m accuracy. Enter your full address.';
+        locationButton.disabled = false;
+      }, function (locationError) {
+        if (status) status.textContent =
+          locationError.code === 1 ? 'Location permission was denied.' :
+          'Could not determine an accurate location.';
+        locationButton.disabled = false;
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+    });
+  }
   if (profileForm) profileForm.addEventListener('submit', function (event) {
     event.preventDefault();
     var name = profileForm.elements.name;
     var email = profileForm.elements.email;
     var phone = profileForm.elements.phone;
+    var location = profileForm.elements.location;
+    var address = profileForm.elements.address;
     var portfolio = profileForm.elements.portfolio;
     var valid = true;
     if (!name.value.trim()) { error(name, 'Enter your full name.'); valid = false; } else error(name, '');
     if (!validEmail(email.value)) { error(email, 'Enter a valid email address.'); valid = false; } else error(email, '');
     if (phone.value.trim() && !/^[+()\d.\-\s]{7,20}$/.test(phone.value.trim())) { error(phone, 'Enter a valid phone number.'); valid = false; } else error(phone, '');
+    if (!location.value.trim()) { error(location, 'Enter your city or area.'); valid = false; } else error(location, '');
+    if (!address.value.trim()) { error(address, 'Enter your full address.'); valid = false; } else error(address, '');
     if (portfolio.value.trim()) {
       try {
         var portfolioUrl = new URL(portfolio.value);
@@ -197,13 +243,23 @@
       name: name.value.trim(),
       email: email.value.trim(),
       phone: phone.value.trim(),
-      location: profileForm.elements.location.value.trim(),
+      location: location.value.trim(),
+      address: address.value.trim(),
+      location_accuracy: profileForm.elements.location_accuracy.value.trim(),
       skills: profileForm.elements.skills.value.trim(),
       portfolio: portfolio.value.trim()
     };
     if (!cc.setStored('cc-demo-profile', profile)) return;
     if (typeof cc.renderDashboard === 'function') cc.renderDashboard();
-    cc.showToast('Your demo profile was updated in this browser.');
+    requestJson('/api/auth/profile', {
+      method: 'POST',
+      body: JSON.stringify(profile)
+    }).then(function (result) {
+      saveSignedInUser(result.user);
+      cc.showToast('Your profile was saved.');
+    }).catch(function (requestError) {
+      cc.showToast(requestError.message.includes('Unexpected') ? 'Profile saved in this browser.' : requestError.message);
+    });
   });
 
   var logout = document.getElementById('logout-button');

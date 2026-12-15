@@ -87,6 +87,8 @@ class AuthenticationEndpointTests(unittest.TestCase):
             "email": "test@example.com",
             "phone": "+1 555 123 4567",
             "role": "student",
+            "date_of_birth": "2000-05-14",
+            "gender": "female",
             "password": "secure-password",
             "terms_accepted": True,
         }
@@ -94,6 +96,17 @@ class AuthenticationEndpointTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(response["user"]["role"], "student")
         self.assertEqual(self.request("/api/auth/me")[0], 200)
+        profile_status, profile_response = self.request("/api/auth/profile", "POST", {
+            "name": "Test User",
+            "email": "test@example.com",
+            "phone": "+1 555 123 4567",
+            "location": "Chennai",
+            "address": "123 Anna Salai, Chennai, Tamil Nadu",
+            "location_accuracy": "Coordinates: 13.082680, 80.270718 (accuracy within 20 m)",
+        })
+        self.assertEqual(profile_status, 200)
+        self.assertEqual(profile_response["user"]["location"], "Chennai")
+        self.assertEqual(profile_response["user"]["address"], "123 Anna Salai, Chennai, Tamil Nadu")
         self.assertEqual(self.request("/api/auth/register", "POST", payload)[0], 409)
 
         self.assertEqual(self.request("/api/auth/logout", "POST", {})[0], 200)
@@ -121,6 +134,8 @@ class AuthenticationEndpointTests(unittest.TestCase):
                 "email": "role%d@example.com" % index,
                 "phone": "5551234567",
                 "role": role,
+                "date_of_birth": "1998-08-20",
+                "gender": "male",
                 "password": "secure-password",
                 "terms_accepted": True,
             })
@@ -132,6 +147,8 @@ class AuthenticationEndpointTests(unittest.TestCase):
             "email": "invalid-role@example.com",
             "phone": "5551234567",
             "role": "admin",
+            "date_of_birth": "1998-08-20",
+            "gender": "male",
             "password": "secure-password",
             "terms_accepted": True,
         })
@@ -267,6 +284,8 @@ class AuthenticationEndpointTests(unittest.TestCase):
             "name": "New User",
             "phone": "5551234567",
             "role": "professor",
+            "date_of_birth": "1995-03-12",
+            "gender": "male",
             "terms_accepted": True,
         })
         self.assertEqual(completion.status_code, 201)

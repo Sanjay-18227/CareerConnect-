@@ -288,12 +288,12 @@
     if (welcome && profile && profile.name) welcome.textContent = 'Welcome back, ' + profile.name;
     var profileForm = document.getElementById('profile-form');
     if (profileForm && !profileForm.dataset.loaded) {
-      ['name', 'email', 'phone', 'location', 'skills', 'portfolio'].forEach(function (name) {
+      ['name', 'email', 'phone', 'location', 'address', 'location_accuracy', 'skills', 'portfolio'].forEach(function (name) {
         if (profileForm.elements[name]) profileForm.elements[name].value = profile[name] || '';
       });
       profileForm.dataset.loaded = 'true';
     }
-    var profileFields = ['name', 'email', 'phone', 'location', 'skills', 'portfolio'];
+    var profileFields = ['name', 'email', 'phone', 'location', 'address', 'skills', 'portfolio'];
     var completion = Math.round(profileFields.filter(function (name) { return String(profile[name] || '').trim(); }).length / profileFields.length * 100);
     var completionText = document.getElementById('profile-completion');
     if (completionText) completionText.textContent = completion + '%';

@@ -46,6 +46,7 @@ ACCOUNT_ROLES = {
     "employer_recruiter": "Employer / Recruiter",
     "career_services": "Career Services",
 }
+GENDERS = {"male", "female"}
 LOGGER = logging.getLogger("careerconnect")
 
 
@@ -169,6 +170,20 @@ def init_db(seed_external_catalog=False, catalog_source_path=None):
             pending_google_json TEXT
         );
         """)
+        user_columns = {
+            row["name"]: row["name"]
+            for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        migrations = {
+            "date_of_birth": "TEXT",
+            "gender": "TEXT",
+            "location": "TEXT",
+            "address": "TEXT",
+            "location_accuracy": "TEXT",
+        }
+        for column, column_type in migrations.items():
+            if column not in user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN %s %s" % (column, column_type))
     if database_is_new and seed_external_catalog:
         seed_public_catalog(catalog_source_path)
 
@@ -209,6 +224,11 @@ def public_user(row):
         "name": row["name"],
         "phone": row["phone"],
         "role": row["role"],
+        "date_of_birth": row["date_of_birth"] if "date_of_birth" in row.keys() else None,
+        "gender": row["gender"] if "gender" in row.keys() else None,
+        "location": row["location"] if "location" in row.keys() else None,
+        "address": row["address"] if "address" in row.keys() else None,
+        "location_accuracy": row["location_accuracy"] if "location_accuracy" in row.keys() else None,
     }
 
 
@@ -218,6 +238,16 @@ def valid_email(value):
 
 def valid_phone(value):
     return isinstance(value, str) and re.fullmatch(r"[+()\d.\-\s]{7,20}", value.strip()) is not None
+
+
+def valid_date_of_birth(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return False
+    try:
+        parsed = time.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return time.strftime("%Y-%m-%d", parsed) == value
 
 
 def resolve_google_account(conn, subject, email, email_verified):
@@ -428,7 +458,8 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             return None
         with db() as conn:
             return conn.execute(
-                "SELECT id, email, name, phone, role FROM users WHERE id=?",
+                "SELECT id, email, name, phone, role, date_of_birth, gender, location, address, location_accuracy "
+                "FROM users WHERE id=?",
                 (session["user_id"],)
             ).fetchone()
 
@@ -633,11 +664,14 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         email = payload.get("email")
         phone = payload.get("phone")
         role = payload.get("role")
+        date_of_birth = payload.get("date_of_birth")
+        gender = payload.get("gender")
         password = payload.get("password")
         if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 200 or
                 not valid_email(email) or not valid_phone(phone) or
+                not valid_date_of_birth(date_of_birth) or gender not in GENDERS or
                 not isinstance(password, str) or not 8 <= len(password) <= 1024):
-            return self.send_json({"error": "Enter a name, valid email and phone, and a password of 8 to 1024 characters"}, 400)
+            return self.send_json({"error": "Enter a valid name, email, phone, date of birth, gender, and password"}, 400)
         if not isinstance(role, str) or role not in ACCOUNT_ROLES:
             return self.send_json({"error": "Choose a valid account role"}, 400)
         if payload.get("terms_accepted") is not True:
@@ -646,13 +680,14 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         try:
             with db() as conn:
                 cursor = conn.execute(
-                    "INSERT INTO users (email, name, phone, role, password_hash, terms_accepted_at, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO users (email, name, phone, role, date_of_birth, gender, password_hash, terms_accepted_at, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (email.strip().lower(), name.strip(), phone.strip(), role,
-                     hash_password(password), now, now)
+                     date_of_birth, gender, hash_password(password), now, now)
                 )
                 user = conn.execute(
-                    "SELECT id, email, name, phone, role FROM users WHERE id=?",
+                    "SELECT id, email, name, phone, role, date_of_birth, gender, location, address, location_accuracy "
+                    "FROM users WHERE id=?",
                     (cursor.lastrowid,)
                 ).fetchone()
         except sqlite3.IntegrityError:
@@ -683,6 +718,41 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             {"user": public_user(user)}, self.session_cookie(token, lifetime)
         )
 
+    def update_profile(self, payload):
+        session, _ = self.request_session()
+        user = self.session_user(session)
+        if not user:
+            return self.send_json({"error": "Sign-in required"}, 401)
+        name = payload.get("name")
+        email = payload.get("email")
+        phone = payload.get("phone")
+        location = payload.get("location")
+        address = payload.get("address")
+        location_accuracy = payload.get("location_accuracy")
+        if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 200 or
+                not valid_email(email) or (phone and not valid_phone(phone)) or
+                not isinstance(location, str) or not location.strip() or len(location.strip()) > 160 or
+                not isinstance(address, str) or not address.strip() or len(address.strip()) > 300):
+            return self.send_json({"error": "Enter your name, valid email, location, and address"}, 400)
+        if location_accuracy is not None:
+            if not isinstance(location_accuracy, str) or len(location_accuracy) > 200:
+                location_accuracy = None
+        try:
+            with db() as conn:
+                conn.execute(
+                    "UPDATE users SET name=?, email=?, phone=?, location=?, address=?, location_accuracy=? WHERE id=?",
+                    (name.strip(), email.strip().lower(), phone.strip() if isinstance(phone, str) else "",
+                     location.strip(), address.strip(), location_accuracy, user["id"])
+                )
+                updated = conn.execute(
+                    "SELECT id, email, name, phone, role, date_of_birth, gender, location, address, location_accuracy "
+                    "FROM users WHERE id=?",
+                    (user["id"],)
+                ).fetchone()
+        except sqlite3.IntegrityError:
+            return self.send_json({"error": "An account with that email already exists"}, 409)
+        return self.send_json({"user": public_user(updated)})
+
     def complete_google_signup(self, payload):
         session, old_token_hash = self.request_session()
         if not session or not session["pending_google_json"]:
@@ -691,9 +761,12 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         name = payload.get("name")
         phone = payload.get("phone")
         role = payload.get("role")
+        date_of_birth = payload.get("date_of_birth")
+        gender = payload.get("gender")
         if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 200 or
-                not valid_phone(phone) or not isinstance(role, str) or role not in ACCOUNT_ROLES):
-            return self.send_json({"error": "Enter your name, a valid phone number, and an account role"}, 400)
+                not valid_phone(phone) or not isinstance(role, str) or role not in ACCOUNT_ROLES or
+                not valid_date_of_birth(date_of_birth) or gender not in GENDERS):
+            return self.send_json({"error": "Enter your name, phone, role, date of birth, and gender"}, 400)
         if payload.get("terms_accepted") is not True:
             return self.send_json({"error": "Accept the terms to create an account"}, 400)
         if pending.get("email_verified") is not True:
@@ -713,17 +786,21 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
                     if user and user["google_sub"] and user["google_sub"] != pending["sub"]:
                         return self.send_json({"error": "This email is linked to a different Google account"}, 409)
                     if user:
-                        conn.execute("UPDATE users SET google_sub=? WHERE id=?",
-                                     (pending["sub"], user["id"]))
+                        conn.execute(
+                            "UPDATE users SET google_sub=?, name=?, phone=?, role=?, date_of_birth=?, gender=? WHERE id=?",
+                            (pending["sub"], name.strip(), phone.strip(), role,
+                             date_of_birth, gender, user["id"])
+                        )
                     else:
                         cursor = conn.execute(
-                            "INSERT INTO users (email, name, phone, role, google_sub, terms_accepted_at, created_at) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            "INSERT INTO users (email, name, phone, role, date_of_birth, gender, google_sub, terms_accepted_at, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (pending["email"], name.strip(), phone.strip(), role,
-                             pending["sub"], now, now)
+                             date_of_birth, gender, pending["sub"], now, now)
                         )
                         user = conn.execute(
-                            "SELECT id, email, name, phone, role FROM users WHERE id=?",
+                            "SELECT id, email, name, phone, role, date_of_birth, gender, location, address, location_accuracy "
+                            "FROM users WHERE id=?",
                             (cursor.lastrowid,)
                         ).fetchone()
         except sqlite3.IntegrityError:
@@ -744,6 +821,11 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             if payload is None:
                 return
             return self.register_password_user(payload)
+        if parsed.path == "/api/auth/profile":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.update_profile(payload)
         if parsed.path == "/api/auth/login":
             payload = self.read_json()
             if payload is None:
