@@ -163,4 +163,22 @@
       window.CareerConnect.showToast(element.getAttribute('data-demo-action'));
     });
   });
+
+  // Load the chatbot once on every page that includes the shared main script.
+  // Resolve paths from main.js so they work from both the project root and
+  // the GitHub Pages project subpath.
+  var mainScript = document.currentScript;
+  var assetBase = mainScript ? new URL('../', mainScript.src) : new URL('./', window.location.href);
+  if (!document.getElementById('careerconnect-chatbot-loader')) {
+    var chatbotStyles = document.createElement('link');
+    chatbotStyles.rel = 'stylesheet';
+    chatbotStyles.href = new URL('css/chatbot.css', assetBase).href;
+    document.head.appendChild(chatbotStyles);
+
+    var chatbotScript = document.createElement('script');
+    chatbotScript.id = 'careerconnect-chatbot-loader';
+    chatbotScript.src = new URL('js/chatbot.js', assetBase).href;
+    chatbotScript.async = true;
+    document.body.appendChild(chatbotScript);
+  }
 }());
