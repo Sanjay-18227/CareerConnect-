@@ -42,9 +42,7 @@
                 type="button"
                 aria-label="Open CareerConnect Assistant"
                 aria-controls="chatbot-window"
-                aria-expanded="false">
-                Chat
-            </button>
+                aria-expanded="false"></button>
 
             <section
                 class="chatbot-window"
@@ -55,7 +53,7 @@
 
                 <header class="chatbot-header">
                     <div class="chatbot-brand">
-                        <div class="chatbot-avatar">CC</div>
+                        <div class="chatbot-avatar"></div>
                         <div>
                             <div class="chatbot-title">CareerConnect Assistant</div>
                             <div class="chatbot-status">Online · Career Guide</div>
@@ -109,6 +107,7 @@
         document.body.appendChild(root);
 
         const launcher = root.querySelector("#chatbot-launcher");
+        const avatar = root.querySelector(".chatbot-avatar");
         const chatWindow = root.querySelector("#chatbot-window");
         const closeButton = root.querySelector("#chatbot-close");
         const clearButton = root.querySelector("#chatbot-clear");
@@ -121,6 +120,227 @@
         const storageKey = "careerconnect-chat-history";
         let isSending = false;
         let isRestoring = true;
+
+        function createEyeIcon(className) {
+            const namespace = "http://www.w3.org/2000/svg";
+            const svg = document.createElementNS(namespace, "svg");
+            svg.setAttribute("viewBox", "0 0 100 60");
+            svg.setAttribute("class", className);
+            svg.setAttribute("aria-hidden", "true");
+            svg.setAttribute("focusable", "false");
+
+            const pupils = [];
+            [30, 70].forEach((centerX) => {
+                const eye = document.createElementNS(namespace, "g");
+                eye.setAttribute("class", "chatbot-eye-unit");
+
+                const white = document.createElementNS(namespace, "ellipse");
+                white.setAttribute("class", "chatbot-eye-white");
+                white.setAttribute("cx", String(centerX));
+                white.setAttribute("cy", "30");
+                white.setAttribute("rx", "18");
+                white.setAttribute("ry", "21");
+                eye.appendChild(white);
+
+                const pupil = document.createElementNS(namespace, "circle");
+                pupil.setAttribute("class", "chatbot-eye-pupil");
+                pupil.setAttribute("cx", String(centerX));
+                pupil.setAttribute("cy", "28");
+                pupil.setAttribute("r", "6");
+                eye.appendChild(pupil);
+                pupils.push({ element: pupil, centerX: centerX });
+
+                const smile = document.createElementNS(namespace, "path");
+                smile.setAttribute("class", "chatbot-eye-smile");
+                smile.setAttribute("d", centerX === 30 ? "M15 35 Q30 45 45 35" : "M55 35 Q70 45 85 35");
+                eye.appendChild(smile);
+                svg.appendChild(eye);
+            });
+            return { svg: svg, pupils: pupils };
+        }
+
+        const launcherEyes = createEyeIcon("chatbot-eye-icon chatbot-launcher-eyes");
+        const avatarEyes = createEyeIcon("chatbot-eye-icon chatbot-avatar-eyes");
+        launcher.appendChild(launcherEyes.svg);
+        avatar.appendChild(avatarEyes.svg);
+
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+        const touchDevice = window.matchMedia("(hover: none), (pointer: coarse)").matches;
+        let animationFrame = 0;
+        let blinkTimer = 0;
+        let idleTimer = 0;
+        let blinkEndTimer = 0;
+        let lastPointerMove = performance.now();
+        let pointerX = window.innerWidth / 2;
+        let pointerY = window.innerHeight / 2;
+        let targetX = 0;
+        let targetY = 0;
+        let pupilX = 0;
+        let pupilY = 0;
+        let eyesThinking = false;
+        let animationRunning = false;
+        let destroyed = false;
+
+        function randomBetween(minimum, maximum) {
+            return minimum + Math.random() * (maximum - minimum);
+        }
+
+        function setEyesHappy(happy) {
+            launcherEyes.svg.classList.toggle("is-happy", happy);
+            avatarEyes.svg.classList.toggle("is-happy", happy);
+        }
+
+        function setEyesThinking(thinking) {
+            eyesThinking = thinking;
+            if (!thinking) {
+                targetX = 0;
+                targetY = 0;
+            }
+            launcherEyes.svg.classList.toggle("is-thinking", thinking);
+            avatarEyes.svg.classList.toggle("is-thinking", thinking);
+        }
+
+        function drawPupils() {
+            launcherEyes.pupils.forEach((pupil) => {
+                pupil.element.setAttribute("cx", String(pupil.centerX + pupilX));
+                pupil.element.setAttribute("cy", String(28 + pupilY));
+            });
+            avatarEyes.pupils.forEach((pupil) => {
+                pupil.element.setAttribute("cx", String(pupil.centerX + pupilX * .72));
+                pupil.element.setAttribute("cy", String(28 + pupilY * .72));
+            });
+        }
+
+        function animateEyes() {
+            animationRunning = false;
+            if (destroyed || document.hidden || reduceMotion.matches) return;
+            animationRunning = true;
+            const now = performance.now();
+
+            if (eyesThinking) {
+                targetX = Math.sin(now / 360) * 3.5;
+                targetY = -5;
+            } else if (!touchDevice && now - lastPointerMove < 2000) {
+                const rect = launcher.getBoundingClientRect();
+                [targetX, targetY] = launcherEyes.pupils.reduce((vector, pupil) => {
+                    const eyeX = rect.left + rect.width * pupil.centerX / 100;
+                    const eyeY = rect.top + rect.height / 2;
+                    const dx = pointerX - eyeX;
+                    const dy = pointerY - eyeY;
+                    const distance = Math.hypot(dx, dy) || 1;
+                    vector[0] += (dx / distance) * 5.2;
+                    vector[1] += (dy / distance) * 5.2;
+                    return vector;
+                }, [0, 0]);
+                targetX /= launcherEyes.pupils.length;
+                targetY /= launcherEyes.pupils.length;
+            }
+
+            pupilX += (targetX - pupilX) * .18;
+            pupilY += (targetY - pupilY) * .18;
+            drawPupils();
+            animationFrame = window.requestAnimationFrame(animateEyes);
+        }
+
+        function startEyeAnimation() {
+            if (!animationRunning && !destroyed && !document.hidden && !reduceMotion.matches) {
+                animationRunning = true;
+                animationFrame = window.requestAnimationFrame(animateEyes);
+            }
+        }
+
+        function scheduleBlink() {
+            window.clearTimeout(blinkTimer);
+            if (destroyed || document.hidden || reduceMotion.matches) return;
+            blinkTimer = window.setTimeout(() => {
+                launcherEyes.svg.classList.add("is-blinking");
+                avatarEyes.svg.classList.add("is-blinking");
+                blinkEndTimer = window.setTimeout(() => {
+                    launcherEyes.svg.classList.remove("is-blinking");
+                    avatarEyes.svg.classList.remove("is-blinking");
+                    scheduleBlink();
+                }, 120);
+            }, randomBetween(3000, 6000));
+        }
+
+        function scheduleIdleGlance() {
+            window.clearTimeout(idleTimer);
+            if (destroyed || document.hidden || reduceMotion.matches) return;
+            idleTimer = window.setTimeout(() => {
+                if (touchDevice || performance.now() - lastPointerMove >= 2000) {
+                    targetX = randomBetween(-4.5, 4.5);
+                    targetY = randomBetween(-3.5, 3.5);
+                }
+                scheduleIdleGlance();
+            }, randomBetween(2000, 4000));
+        }
+
+        function handlePointerMove(event) {
+            pointerX = event.clientX;
+            pointerY = event.clientY;
+            lastPointerMove = performance.now();
+        }
+
+        function handleVisibilityChange() {
+            if (document.hidden) {
+                window.cancelAnimationFrame(animationFrame);
+                window.clearTimeout(blinkTimer);
+                window.clearTimeout(idleTimer);
+                window.clearTimeout(blinkEndTimer);
+                animationRunning = false;
+                launcherEyes.svg.classList.remove("is-blinking");
+                avatarEyes.svg.classList.remove("is-blinking");
+                return;
+            }
+            startEyeAnimation();
+            scheduleBlink();
+            scheduleIdleGlance();
+        }
+
+        function handleMotionPreferenceChange() {
+            if (reduceMotion.matches) {
+                window.cancelAnimationFrame(animationFrame);
+                window.clearTimeout(blinkTimer);
+                window.clearTimeout(idleTimer);
+                window.clearTimeout(blinkEndTimer);
+                animationRunning = false;
+                pupilX = 0;
+                pupilY = 0;
+                targetX = 0;
+                targetY = 0;
+                drawPupils();
+                launcherEyes.svg.classList.remove("is-blinking");
+                avatarEyes.svg.classList.remove("is-blinking");
+            } else {
+                startEyeAnimation();
+                scheduleBlink();
+                scheduleIdleGlance();
+            }
+        }
+
+        function cleanupEyeAnimation() {
+            destroyed = true;
+            window.cancelAnimationFrame(animationFrame);
+            window.clearTimeout(blinkTimer);
+            window.clearTimeout(idleTimer);
+            window.clearTimeout(blinkEndTimer);
+            document.removeEventListener("pointermove", handlePointerMove);
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
+            window.removeEventListener("pagehide", cleanupEyeAnimation);
+            if (typeof reduceMotion.removeEventListener === "function") {
+                reduceMotion.removeEventListener("change", handleMotionPreferenceChange);
+            }
+        }
+
+        document.addEventListener("pointermove", handlePointerMove, { passive: true });
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+        window.addEventListener("pagehide", cleanupEyeAnimation, { once: true });
+        if (typeof reduceMotion.addEventListener === "function") {
+            reduceMotion.addEventListener("change", handleMotionPreferenceChange);
+        }
+        startEyeAnimation();
+        scheduleBlink();
+        scheduleIdleGlance();
 
         function persistConversation() {
             try {
@@ -189,6 +409,7 @@
             chatWindow.classList.add("active");
             chatWindow.setAttribute("aria-hidden", "false");
             launcher.setAttribute("aria-expanded", "true");
+            setEyesHappy(true);
             input.focus();
         }
 
@@ -196,6 +417,7 @@
             chatWindow.classList.remove("active");
             chatWindow.setAttribute("aria-hidden", "true");
             launcher.setAttribute("aria-expanded", "false");
+            setEyesHappy(false);
             launcher.focus();
         }
 
@@ -357,6 +579,7 @@
             const pendingMessage = addMessage("Thinking…", "bot");
             const pendingText = pendingMessage.querySelector("p");
             isSending = true;
+            setEyesThinking(true);
             input.disabled = true;
             sendButton.disabled = true;
 
@@ -389,6 +612,7 @@
                 pendingText.textContent = error.message || "The assistant is temporarily unavailable. Please try again.";
             } finally {
                 isSending = false;
+                setEyesThinking(false);
                 input.disabled = false;
                 sendButton.disabled = false;
                 input.focus();
