@@ -53,6 +53,28 @@ ACCOUNT_ROLES = {
 }
 GENDERS = {"male", "female"}
 LOGGER = logging.getLogger("careerconnect")
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+CHAT_SYSTEM_INSTRUCTION = (
+    "You are CareerConnect Assistant, a helpful career guidance assistant. "
+    "Help users with jobs, internships, resumes, applications, companies, "
+    "registration and website navigation. Give clear, friendly and accurate "
+    "answers. Do not invent job vacancies or application statuses."
+)
+
+
+def safe_groq_diagnostic(value, api_key=""):
+    text = str(value)
+    if api_key:
+        text = text.replace(api_key, "[redacted]")
+    text = re.sub(r"(?i)Bearer\s+[^\s\"',}]+", "Bearer [redacted]", text)
+    text = re.sub(
+        r"(?i)(\"?(?:authorization|api[_ -]?key|access[_ -]?token|token)\"?\s*[:=]\s*\"?)[^\"\s,}]+",
+        r"\1[redacted]",
+        text,
+    )
+    text = re.sub(r"(?i)(?:gsk_|sk-)[A-Za-z0-9_-]{8,}", "[redacted]", text)
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    return text[:1200]
 
 
 @contextmanager
@@ -185,13 +207,20 @@ def init_db(seed_external_catalog=False, catalog_source_path=None):
             "location": "TEXT",
             "address": "TEXT",
             "location_accuracy": "TEXT",
+            "country": "TEXT",
+            "state": "TEXT",
+            "city": "TEXT",
+            "postal_code": "TEXT",
+            "latitude": "REAL",
+            "longitude": "REAL",
         }
+
         for column, column_type in migrations.items():
             if column not in user_columns:
-                conn.execute("ALTER TABLE users ADD COLUMN %s %s" % (column, column_type))
-    if database_is_new and seed_external_catalog:
-        seed_public_catalog(catalog_source_path)
-
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN %s %s"
+                    % (column, column_type)
+                )
 
 def hash_password(password):
     salt = secrets.token_bytes(16)
@@ -223,17 +252,28 @@ def utc_timestamp():
 
 
 def public_user(row):
+    keys = row.keys()
+
     return {
         "id": row["id"],
         "email": row["email"],
         "name": row["name"],
         "phone": row["phone"],
         "role": row["role"],
-        "date_of_birth": row["date_of_birth"] if "date_of_birth" in row.keys() else None,
-        "gender": row["gender"] if "gender" in row.keys() else None,
-        "location": row["location"] if "location" in row.keys() else None,
-        "address": row["address"] if "address" in row.keys() else None,
-        "location_accuracy": row["location_accuracy"] if "location_accuracy" in row.keys() else None,
+
+        "date_of_birth": row["date_of_birth"],
+        "gender": row["gender"],
+
+        "location": row["location"],
+        "address": row["address"],
+        "location_accuracy": row["location_accuracy"],
+
+        "country": row["country"] if "country" in keys else None,
+        "state": row["state"] if "state" in keys else None,
+        "city": row["city"] if "city" in keys else None,
+        "postal_code": row["postal_code"] if "postal_code" in keys else None,
+        "latitude": row["latitude"] if "latitude" in keys else None,
+        "longitude": row["longitude"] if "longitude" in keys else None,
     }
 
 
@@ -476,11 +516,19 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         if not session or session["user_id"] is None:
             return None
         with db() as conn:
-            return conn.execute(
-                "SELECT id, email, name, phone, role, date_of_birth, gender, location, address, location_accuracy "
-                "FROM users WHERE id=?",
-                (session["user_id"],)
-            ).fetchone()
+           return conn.execute(
+    """
+    SELECT
+        id, email, name, phone, role,
+        date_of_birth, gender,
+        location, address, location_accuracy,
+        country, state, city, postal_code,
+        latitude, longitude
+    FROM users
+    WHERE id=?
+    """,
+    (session["user_id"],)
+).fetchone()
 
     def google_auth_start(self):
         if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
@@ -678,6 +726,97 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             return None
         return payload
 
+    def chat_completion(self, payload):
+        api_key = os.environ.get("GROQ_API_KEY", "").strip()
+        if not api_key:
+            return self.send_json({"error": "The chat assistant is not configured"}, 503)
+
+        messages = payload.get("messages")
+        if not isinstance(messages, list) or not 1 <= len(messages) <= 20:
+            return self.send_json({"error": "Send between 1 and 20 conversation messages"}, 400)
+
+        validated_messages = [{"role": "system", "content": CHAT_SYSTEM_INSTRUCTION}]
+        for message in messages:
+            if not isinstance(message, dict):
+                return self.send_json({"error": "Each message must contain a role and content"}, 400)
+            role = message.get("role")
+            content = message.get("content")
+            if role not in ("user", "assistant"):
+                return self.send_json({"error": "Message role must be user or assistant"}, 400)
+            if not isinstance(content, str) or not content.strip() or len(content) > 2000:
+                return self.send_json({"error": "Message content must be 1 to 2000 characters"}, 400)
+            validated_messages.append({"role": role, "content": content.strip()})
+
+        request_body = json.dumps({
+            "model": os.environ.get("GROQ_MODEL", "").strip() or "openai/gpt-oss-20b",
+            "messages": validated_messages,
+            "temperature": 0.7,
+            "max_completion_tokens": 800,
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            GROQ_CHAT_URL,
+            data=request_body,
+            headers={
+                "Authorization": "Bearer " + api_key,
+                "Content-Type": "application/json",
+                "User-Agent": "CareerConnect/1.0",
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            try:
+                upstream_body = error.read(4096).decode("utf-8", "replace")
+            except OSError:
+                upstream_body = "<response body unavailable>"
+            safe_body = safe_groq_diagnostic(upstream_body, api_key)
+            if error.code == 401:
+                category = "authentication rejected"
+            elif error.code == 403 and "1010" in upstream_body:
+                category = "Cloudflare Error 1010 client signature blocked"
+            elif error.code == 403:
+                category = "permission denied"
+            elif error.code in (400, 404):
+                category = "invalid model or request"
+            elif error.code == 429:
+                category = "rate limited"
+            elif 500 <= error.code <= 599:
+                category = "Groq server error"
+            else:
+                category = "upstream HTTP error"
+            LOGGER.warning(
+                "Groq chat %s (HTTP %s, model %s); upstream response: %s",
+                category,
+                error.code,
+                safe_groq_diagnostic(os.environ.get("GROQ_MODEL", "").strip() or "openai/gpt-oss-20b"),
+                safe_body or "<empty>",
+            )
+            if error.code == 429:
+                return self.send_json({"error": "The chat assistant is busy. Please try again shortly"}, 503)
+            return self.send_json({"error": "The chat assistant could not complete the request"}, 502)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            reason = getattr(error, "reason", error)
+            LOGGER.warning(
+                "Groq chat request failed before an HTTP response (%s): %s",
+                type(error).__name__,
+                safe_groq_diagnostic(reason, api_key),
+            )
+            return self.send_json({"error": "The chat assistant is temporarily unavailable"}, 502)
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+            LOGGER.warning("Groq chat response was not valid JSON")
+            return self.send_json({"error": "The chat assistant returned an invalid response"}, 502)
+
+        try:
+            reply = result["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            reply = None
+        if not isinstance(reply, str) or not reply.strip():
+            return self.send_json({"error": "The chat assistant returned an empty response"}, 502)
+        return self.send_json({"reply": reply.strip()})
+
     def register_password_user(self, payload):
         name = payload.get("name")
         email = payload.get("email")
@@ -724,10 +863,16 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         if not valid_email(email) or not isinstance(password, str):
             return self.send_json({"error": "Invalid email or password"}, 401)
         with db() as conn:
-            user = conn.execute(
-                "SELECT id, email, name, phone, role, password_hash FROM users WHERE email=?",
-                (email.strip().lower(),)
-            ).fetchone()
+           user = conn.execute(
+    """
+    SELECT id, email, name, phone, role, password_hash,
+           date_of_birth, gender, location, address, location_accuracy,
+           country, state, city, postal_code, latitude, longitude
+    FROM users
+    WHERE email=?
+    """,
+    (email.strip().lower(),)
+).fetchone()
         if not user or not user["password_hash"] or not verify_password(password, user["password_hash"]):
             return self.send_json({"error": "Invalid email or password"}, 401)
         remember = payload.get("remember") is True
@@ -740,37 +885,147 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
     def update_profile(self, payload):
         session, _ = self.request_session()
         user = self.session_user(session)
+
         if not user:
             return self.send_json({"error": "Sign-in required"}, 401)
+
         name = payload.get("name")
         email = payload.get("email")
-        phone = payload.get("phone")
+        phone = payload.get("phone", "")
+
         location = payload.get("location")
         address = payload.get("address")
         location_accuracy = payload.get("location_accuracy")
-        if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 200 or
-                not valid_email(email) or (phone and not valid_phone(phone)) or
-                not isinstance(location, str) or not location.strip() or len(location.strip()) > 160 or
-                not isinstance(address, str) or not address.strip() or len(address.strip()) > 300):
-            return self.send_json({"error": "Enter your name, valid email, location, and address"}, 400)
+
+        country = payload.get("country", "")
+        state = payload.get("state", "")
+        city = payload.get("city", "")
+        postal_code = payload.get("postal_code", "")
+
+        latitude = payload.get("latitude")
+        longitude = payload.get("longitude")
+
+        # Validate basic profile information
+        if (
+            not isinstance(name, str) or not name.strip() or len(name.strip()) > 200
+            or not valid_email(email)
+            or not isinstance(phone, str) or (phone and not valid_phone(phone))
+            or not isinstance(location, str) or not location.strip() or len(location.strip()) > 160
+            or not isinstance(address, str) or not address.strip() or len(address.strip()) > 500
+        ):
+            return self.send_json({
+                "error": "Enter valid name, email, phone, location and full address"
+            }, 400)
+
+        # Validate additional address fields
+        optional_fields = {
+            "Country": (country, 100),
+            "State": (state, 100),
+            "City": (city, 120),
+            "Postal code": (postal_code, 30),
+        }
+
+        for label, (value, maximum) in optional_fields.items():
+            if not isinstance(value, str) or len(value.strip()) > maximum:
+                return self.send_json({
+                    "error": "Invalid " + label
+                }, 400)
+
+        country = country.strip()
+        state = state.strip()
+        city = city.strip()
+        postal_code = postal_code.strip()
+
         if location_accuracy is not None:
-            if not isinstance(location_accuracy, str) or len(location_accuracy) > 200:
-                location_accuracy = None
+            if (
+                not isinstance(location_accuracy, str)
+                or len(location_accuracy) > 200
+            ):
+                return self.send_json({
+                    "error": "Invalid location accuracy information"
+                }, 400)
+
+        # Latitude and longitude must be provided together
+        if (latitude is None) != (longitude is None):
+            return self.send_json({
+                "error": "Latitude and longitude must be provided together"
+            }, 400)
+
+        if latitude is not None:
+            if (
+                isinstance(latitude, bool)
+                or isinstance(longitude, bool)
+                or not isinstance(latitude, (int, float))
+                or not isinstance(longitude, (int, float))
+                or not (-90 <= latitude <= 90)
+                or not (-180 <= longitude <= 180)
+            ):
+                return self.send_json({
+                    "error": "Invalid GPS coordinates"
+                }, 400)
+
+            latitude = float(latitude)
+            longitude = float(longitude)
+
         try:
             with db() as conn:
                 conn.execute(
-                    "UPDATE users SET name=?, email=?, phone=?, location=?, address=?, location_accuracy=? WHERE id=?",
-                    (name.strip(), email.strip().lower(), phone.strip() if isinstance(phone, str) else "",
-                     location.strip(), address.strip(), location_accuracy, user["id"])
+                    """
+                    UPDATE users SET
+                        name = ?,
+                        email = ?,
+                        phone = ?,
+                        location = ?,
+                        address = ?,
+                        location_accuracy = ?,
+                        country = ?,
+                        state = ?,
+                        city = ?,
+                        postal_code = ?,
+                        latitude = ?,
+                        longitude = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        name.strip(),
+                        email.strip().lower(),
+                        phone.strip(),
+                        location.strip(),
+                        address.strip(),
+                        location_accuracy,
+                        country,
+                        state,
+                        city,
+                        postal_code,
+                        latitude,
+                        longitude,
+                        user["id"],
+                    )
                 )
+
                 updated = conn.execute(
-                    "SELECT id, email, name, phone, role, date_of_birth, gender, location, address, location_accuracy "
-                    "FROM users WHERE id=?",
+                    """
+                    SELECT
+                        id, email, name, phone, role,
+                        date_of_birth, gender,
+                        location, address, location_accuracy,
+                        country, state, city, postal_code,
+                        latitude, longitude
+                    FROM users
+                    WHERE id = ?
+                    """,
                     (user["id"],)
                 ).fetchone()
+
         except sqlite3.IntegrityError:
-            return self.send_json({"error": "An account with that email already exists"}, 409)
-        return self.send_json({"user": public_user(updated)})
+            return self.send_json({
+                "error": "An account with that email already exists"
+            }, 409)
+
+        return self.send_json({
+            "user": public_user(updated)
+        })
+
 
     def complete_google_signup(self, payload):
         session, old_token_hash = self.request_session()
@@ -848,6 +1103,11 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/chat":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.chat_completion(payload)
         if parsed.path == "/api/auth/register":
             payload = self.read_json()
             if payload is None:

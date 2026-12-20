@@ -1,9 +1,37 @@
 
 (() => {
+    function loadChatbotLibrary(id, src, globalName) {
+        if (window[globalName]) return Promise.resolve();
+
+        return new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.id = id;
+            script.src = src;
+            script.async = true;
+            script.onload = () => window[globalName] ? resolve() : reject(new Error("Library did not initialize"));
+            script.onerror = () => reject(new Error("Library could not be loaded"));
+            document.head.appendChild(script);
+        });
+    }
+
+    const markdownLibrariesReady = Promise.all([
+        loadChatbotLibrary(
+            "careerconnect-marked",
+            "https://cdn.jsdelivr.net/npm/marked@18.4.2/lib/marked.umd.js",
+            "marked"
+        ),
+        loadChatbotLibrary(
+            "careerconnect-dompurify",
+            "https://cdn.jsdelivr.net/npm/dompurify@3.5.1/dist/purify.min.js",
+            "DOMPurify"
+        )
+    ]).catch(() => null);
+
     function initializeChatbot() {
         // Prevent the chatbot from being added twice.
         if (document.getElementById("careerconnect-chatbot")) return;
 
+        // This is a static, developer-authored shell; AI content is rendered separately.
         const root = document.createElement("div");
         root.id = "careerconnect-chatbot";
 
@@ -80,6 +108,9 @@
         const form = root.querySelector("#chatbot-form");
         const input = root.querySelector("#chatbot-input");
         const quickActions = root.querySelector("#chatbot-quick-actions");
+        const sendButton = form.querySelector("button[type=\"submit\"]");
+        const conversation = [];
+        let isSending = false;
 
         function openChat() {
             chatWindow.classList.add("active");
@@ -115,114 +146,131 @@
 
             messages.appendChild(messageElement);
             messages.scrollTop = messages.scrollHeight;
+            return messageElement;
         }
 
-        function getBotResponse(message) {
+        function normalizeChatMarkup(message) {
+            return message
+                .replace(/\\+&lt;br\s*\/?&gt;/gi, "\n")
+                .replace(/\\+<br\s*\/?>/gi, "\n")
+                .replace(/&lt;br\s*\/?&gt;/gi, "\n");
+        }
+
+        async function renderAssistantMessage(messageElement, message) {
+            const source = normalizeChatMarkup(message);
+            const content = document.createElement("div");
+            content.className = "chatbot-rich-content";
+
+            try {
+                await markdownLibrariesReady;
+                if (!window.marked || typeof window.marked.parse !== "function" ||
+                    !window.DOMPurify || typeof window.DOMPurify.sanitize !== "function") {
+                    throw new Error("Markdown renderer is unavailable");
+                }
+
+                const generatedHtml = window.marked.parse(source, {
+                    gfm: true,
+                    breaks: true
+                });
+                const safeFragment = window.DOMPurify.sanitize(generatedHtml, {
+                    RETURN_DOM_FRAGMENT: true,
+                    ALLOWED_TAGS: [
+                        "a", "blockquote", "br", "code", "del", "em", "h1", "h2",
+                        "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre",
+                        "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"
+                    ],
+                    ALLOWED_ATTR: ["href", "title", "colspan", "rowspan"]
+                });
+
+                safeFragment.querySelectorAll("table").forEach((table) => {
+                    const wrapper = document.createElement("div");
+                    wrapper.className = "chatbot-table-wrap";
+                    table.parentNode.insertBefore(wrapper, table);
+                    wrapper.appendChild(table);
+                });
+                content.replaceChildren(safeFragment);
+            } catch (error) {
+                // If the pinned renderer or sanitizer cannot load, show plain text safely.
+                const fallback = document.createElement("p");
+                fallback.textContent = source;
+                content.appendChild(fallback);
+            }
+
+            messageElement.replaceChildren(content);
+            return content;
+        }
+
+        function getNavigationLink(message) {
             const text = message.toLowerCase();
-
-            if (/^(hi|hello|hey|good morning|good evening)\b/.test(text)) {
-                return {
-                    text: "Hello! Welcome to CareerConnect. How can I help you today?"
-                };
-            }
-
             if (text.includes("internship")) {
-                return {
-                    text: "Explore internship opportunities and discover ways to gain practical experience.",
-                    link: { label: "Browse internships", url: "internships.html" }
-                };
+                return { label: "Browse internships", url: "internships.html" };
             }
-
-            if (
-                text.includes("job") ||
-                text.includes("career") ||
-                text.includes("vacancy") ||
-                text.includes("opening")
-            ) {
-                return {
-                    text: "You can explore available job opportunities on CareerConnect.",
-                    link: { label: "Browse jobs", url: "jobs.html" }
-                };
+            if (["job", "career", "vacancy", "opening", "application", "apply"].some((term) => text.includes(term))) {
+                return { label: "Browse jobs", url: "jobs.html" };
             }
-
             if (text.includes("startup")) {
-                return {
-                    text: "Discover startups and learn more about emerging companies.",
-                    link: { label: "Explore startups", url: "startups.html" }
-                };
+                return { label: "Explore startups", url: "startups.html" };
             }
-
-            if (
-                text.includes("company") ||
-                text.includes("employer") ||
-                text.includes("recruiter")
-            ) {
-                return {
-                    text: "Explore companies and learn about their opportunities.",
-                    link: { label: "Explore companies", url: "companies.html" }
-                };
+            if (["company", "companies", "employer", "recruiter"].some((term) => text.includes(term))) {
+                return { label: "Explore companies", url: "companies.html" };
             }
-
-            if (
-                text.includes("register") ||
-                text.includes("sign up") ||
-                text.includes("create account")
-            ) {
-                return {
-                    text: "Create your CareerConnect account to get started.",
-                    link: { label: "Create an account", url: "register.html" }
-                };
+            if (["register", "sign up", "create account"].some((term) => text.includes(term))) {
+                return { label: "Create an account", url: "register.html" };
             }
-
-            if (text.includes("login") || text.includes("sign in")) {
-                return {
-                    text: "Welcome back! Sign in to access your CareerConnect account.",
-                    link: { label: "Login", url: "login.html" }
-                };
+            if (["login", "log in", "sign in"].some((term) => text.includes(term))) {
+                return { label: "Login", url: "login.html" };
             }
-
-            if (
-                text.includes("profile") ||
-                text.includes("account help") ||
-                text.includes("date of birth") ||
-                text.includes("location") ||
-                text.includes("address")
-            ) {
-                return {
-                    text: "You can manage your account information and profile from your dashboard. Sign in first if required.",
-                    link: { label: "Open dashboard", url: "dashboard.html" }
-                };
+            if (["profile", "account", "date of birth", "location", "address"].some((term) => text.includes(term))) {
+                return { label: "Open dashboard", url: "dashboard.html" };
             }
-
-            if (
-                text.includes("apply") ||
-                text.includes("application")
-            ) {
-                return {
-                    text: "To apply, browse a job or internship and follow the application instructions on its details page.",
-                    link: { label: "Explore jobs", url: "jobs.html" }
-                };
-            }
-
-            return {
-                text: "I can help with jobs, internships, companies, startups and account navigation. What would you like to explore?"
-            };
+            return null;
         }
 
-        function sendMessage(message) {
+        async function sendMessage(message) {
             const cleanedMessage = message.trim();
 
-            if (!cleanedMessage) return;
+            if (!cleanedMessage || isSending) return;
 
             addMessage(cleanedMessage, "user");
             input.value = "";
+            conversation.push({ role: "user", content: cleanedMessage });
+            while (conversation.length > 18) conversation.shift();
+            const pendingMessage = addMessage("Thinking…", "bot");
+            const pendingText = pendingMessage.querySelector("p");
+            isSending = true;
+            input.disabled = true;
+            sendButton.disabled = true;
 
-            const response = getBotResponse(cleanedMessage);
+            try {
+                const response = await fetch(window.CareerConnect.apiUrl("/api/chat"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    body: JSON.stringify({ messages: conversation })
+                });
+                const result = await response.json();
+                if (!response.ok || typeof result.reply !== "string") {
+                    throw new Error(result.error || "The assistant could not answer right now.");
+                }
 
-            // Small delay makes the conversation feel more natural.
-            window.setTimeout(() => {
-                addMessage(response.text, "bot", response.link || null);
-            }, 350);
+                await renderAssistantMessage(pendingMessage, result.reply);
+                conversation.push({ role: "assistant", content: result.reply });
+                const navigationLink = getNavigationLink(cleanedMessage) || getNavigationLink(result.reply);
+                if (navigationLink) {
+                    const linkElement = document.createElement("a");
+                    linkElement.className = "chatbot-link";
+                    linkElement.href = navigationLink.url;
+                    linkElement.textContent = navigationLink.label;
+                    pendingMessage.appendChild(linkElement);
+                }
+            } catch (error) {
+                pendingText.textContent = error.message || "The assistant is temporarily unavailable. Please try again.";
+            } finally {
+                isSending = false;
+                input.disabled = false;
+                sendButton.disabled = false;
+                input.focus();
+            }
         }
 
         launcher.addEventListener("click", openChat);
@@ -234,6 +282,7 @@
         });
 
         quickActions.addEventListener("click", (event) => {
+            if (isSending) return;
             const button = event.target.closest("[data-question]");
             if (!button) return;
 
