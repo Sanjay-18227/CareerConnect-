@@ -60,33 +60,27 @@
                         </div>
                     </div>
 
-                    <button
-                        class="chatbot-clear"
-                        id="chatbot-clear"
-                        type="button"
-                        aria-label="Clear chat history">Clear chat</button>
-
-                    <button
-                        class="chatbot-close"
-                        id="chatbot-close"
-                        type="button"
-                        aria-label="Close chatbot">
-                        &times;
-                    </button>
+                    <div class="chatbot-header-actions">
+                        <button class="chatbot-header-action" id="chatbot-history-toggle" type="button" aria-expanded="false">History</button>
+                        <button class="chatbot-header-action" id="chatbot-new-chat" type="button">New chat</button>
+                        <button class="chatbot-close" id="chatbot-close" type="button" aria-label="Close chatbot">&times;</button>
+                    </div>
                 </header>
+
+                <nav class="chatbot-history" id="chatbot-history" aria-label="Saved conversations" hidden></nav>
 
                 <div
                     class="chatbot-messages"
                     id="chatbot-messages"
                     aria-live="polite"
-                    aria-relevant="additions">
+                    aria-relevant="additions text">
                 </div>
 
                 <div class="chatbot-quick-actions" id="chatbot-quick-actions">
-                    <button type="button" data-question="Find jobs">Find jobs</button>
-                    <button type="button" data-question="Find internships">Find internships</button>
-                    <button type="button" data-question="Account help">Account help</button>
+                    <button type="button" data-question="Find jobs">Browse jobs</button>
+                    <button type="button" data-question="Find internships">Internships</button>
                     <button type="button" data-question="Help me improve my resume and identify skills gaps for my target role.">Resume tips</button>
+                    <button type="button" data-question="I need help with my CareerConnect account.">Account help</button>
                 </div>
 
                 <form class="chatbot-input-area" id="chatbot-form">
@@ -98,8 +92,9 @@
                         autocomplete="off"
                         aria-label="Type your message"
                         required>
-
-                    <button class="chatbot-send" type="submit">Send</button>
+                    <span class="chatbot-char-count" id="chatbot-char-count" aria-live="off">0/500</span>
+                    <button class="chatbot-send" type="submit" aria-label="Send message"><span aria-hidden="true">↑</span></button>
+                    <button class="chatbot-stop" id="chatbot-stop" type="button" hidden>Stop</button>
                 </form>
             </section>
         `;
@@ -110,16 +105,23 @@
         const avatar = root.querySelector(".chatbot-avatar");
         const chatWindow = root.querySelector("#chatbot-window");
         const closeButton = root.querySelector("#chatbot-close");
-        const clearButton = root.querySelector("#chatbot-clear");
+        const newChatButton = root.querySelector("#chatbot-new-chat");
+        const historyToggle = root.querySelector("#chatbot-history-toggle");
+        const historyPanel = root.querySelector("#chatbot-history");
         const messages = root.querySelector("#chatbot-messages");
         const form = root.querySelector("#chatbot-form");
         const input = root.querySelector("#chatbot-input");
         const quickActions = root.querySelector("#chatbot-quick-actions");
+        const charCount = root.querySelector("#chatbot-char-count");
+        const stopButton = root.querySelector("#chatbot-stop");
         const sendButton = form.querySelector("button[type=\"submit\"]");
         const conversation = [];
         const storageKey = "careerconnect-chat-history";
         let isSending = false;
         let isRestoring = true;
+        let activeController = null;
+        let currentConversationId = null;
+        let signedInHistory = false;
 
         function createEyeIcon(className) {
             const namespace = "http://www.w3.org/2000/svg";
@@ -352,16 +354,86 @@
 
         function addWelcomeMessage() {
             addMessage(
-                "Hi! Welcome to CareerConnect. I'm your career guide. Ask me about jobs, internships, companies or your account.",
+                "Hi! I'm your CareerConnect career guide. What are you working toward?",
                 "bot"
             );
+        }
+
+        async function requestApi(path, options = {}) {
+            return fetch(window.CareerConnect.apiUrl(path), {
+                credentials: "include",
+                ...options,
+                headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+            });
+        }
+
+        function drawConversationHistory(items) {
+            historyPanel.replaceChildren();
+            items.forEach((item) => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "chatbot-history-item";
+                button.textContent = item.title || "New chat";
+                button.addEventListener("click", () => restoreServerConversation(item));
+                historyPanel.appendChild(button);
+            });
+            if (!items.length) {
+                const empty = document.createElement("p");
+                empty.textContent = "Your saved conversations will appear here.";
+                historyPanel.appendChild(empty);
+            }
+        }
+
+        async function loadServerHistory(refreshOnly = false) {
+            try {
+                const response = await requestApi("/api/chat/conversations");
+                if (!response.ok) return false;
+                const result = await response.json();
+                if (!Array.isArray(result.conversations)) return false;
+                signedInHistory = true;
+                drawConversationHistory(result.conversations);
+                if (refreshOnly) return true;
+                if (result.conversations.length) {
+                    await restoreServerConversation(result.conversations[0]);
+                } else {
+                    messages.replaceChildren();
+                    addWelcomeMessage();
+                    quickActions.hidden = false;
+                }
+                return true;
+            } catch (error) {
+                return false;
+            }
+        }
+
+        async function restoreServerConversation(item) {
+            currentConversationId = item.id;
+            conversation.length = 0;
+            messages.replaceChildren();
+            const saved = Array.isArray(item.messages) ? item.messages.slice(-50) : [];
+            conversation.push(...saved.filter((message) =>
+                message && ["user", "assistant"].includes(message.role) &&
+                typeof message.content === "string" && message.content.length <= 2000
+            ));
+            if (!conversation.length) addWelcomeMessage();
+            for (const message of conversation) {
+                const bubble = addMessage(message.content, message.role);
+                if (message.role === "assistant") {
+                    await renderAssistantMessage(bubble, message.content);
+                    addFeedbackControls(bubble);
+                    addFollowupChips(bubble, message.content);
+                }
+            }
+            quickActions.hidden = conversation.length > 0;
+            historyPanel.hidden = true;
+            historyToggle.setAttribute("aria-expanded", "false");
         }
 
         async function restoreConversation() {
             input.disabled = true;
             sendButton.disabled = true;
-            clearButton.disabled = true;
             try {
+                if (await loadServerHistory()) return;
                 let saved;
                 try {
                     saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "[]");
@@ -375,10 +447,12 @@
                 );
                 if (!validMessages.length) {
                     addWelcomeMessage();
+                    quickActions.hidden = false;
                     return;
                 }
 
                 conversation.push(...validMessages);
+                quickActions.hidden = true;
                 for (const message of validMessages) {
                     const bubble = addMessage(message.content, message.role);
                     if (message.role === "assistant") {
@@ -389,13 +463,13 @@
                 isRestoring = false;
                 input.disabled = false;
                 sendButton.disabled = false;
-                clearButton.disabled = false;
             }
         }
 
         function clearConversation() {
             if (isSending || isRestoring) return;
             conversation.length = 0;
+            currentConversationId = null;
             try {
                 window.sessionStorage.removeItem(storageKey);
             } catch (error) {
@@ -403,6 +477,9 @@
             }
             messages.replaceChildren();
             addWelcomeMessage();
+            quickActions.hidden = false;
+            historyPanel.hidden = true;
+            historyToggle.setAttribute("aria-expanded", "false");
         }
 
         function openChat() {
@@ -426,10 +503,23 @@
             messageElement.className =
                 `chat-message ${sender === "user" ? "user-message" : "bot-message"}`;
 
+            if (sender === "bot") {
+                const avatarDot = document.createElement("span");
+                avatarDot.className = "chatbot-message-avatar";
+                avatarDot.textContent = "CC";
+                avatarDot.setAttribute("aria-hidden", "true");
+                messageElement.appendChild(avatarDot);
+            }
             // Use textContent so user messages cannot inject HTML.
             const messageText = document.createElement("p");
             messageText.textContent = message;
             messageElement.appendChild(messageText);
+
+            const timestamp = document.createElement("time");
+            timestamp.className = "chatbot-timestamp";
+            timestamp.dateTime = new Date().toISOString();
+            timestamp.textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+            messageElement.appendChild(timestamp);
 
             if (link) {
                 const linkElement = document.createElement("a");
@@ -440,8 +530,100 @@
             }
 
             messages.appendChild(messageElement);
-            messages.scrollTop = messages.scrollHeight;
+            messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
             return messageElement;
+        }
+
+        function addTypingIndicator(messageElement) {
+            const dots = document.createElement("span");
+            dots.className = "chatbot-typing";
+            dots.setAttribute("role", "status");
+            dots.setAttribute("aria-label", "Assistant is typing");
+            for (let index = 0; index < 3; index += 1) {
+                dots.appendChild(document.createElement("i"));
+            }
+            const placeholder = messageElement.querySelector(":scope > p");
+            if (placeholder) placeholder.replaceWith(dots);
+            else messageElement.appendChild(dots);
+        }
+
+        function addFeedbackControls(messageElement) {
+            const controls = document.createElement("div");
+            controls.className = "chatbot-feedback";
+            [[1, "Helpful"], [-1, "Not helpful"]].forEach(([rating, label]) => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = rating === 1 ? "👍" : "👎";
+                button.setAttribute("aria-label", label);
+                button.addEventListener("click", async () => {
+                    try {
+                        let conversationId = currentConversationId;
+                        if (signedInHistory && !conversationId) conversationId = await ensureServerConversation();
+                        await requestApi("/api/chat/feedback", {
+                            method: "POST",
+                            body: JSON.stringify({ rating, ...(signedInHistory ? { conversation_id: conversationId } : {}) })
+                        });
+                        controls.querySelectorAll("button").forEach((control) => { control.disabled = true; });
+                    } catch (error) {
+                        // Feedback is optional; keep the reply available if saving fails.
+                    }
+                });
+                controls.appendChild(button);
+            });
+            messageElement.appendChild(controls);
+        }
+
+        function followupSuggestions(reply) {
+            const text = reply.toLowerCase();
+            if (/resume|cv|skills gap|interview/.test(text)) {
+                return ["Tailor my resume to a target role", "Practice interview questions", "Identify my skills gaps"];
+            }
+            if (/internship/.test(text)) return ["Show internship application tips", "Help me prepare for an internship", "Review my resume"];
+            if (/company|startup/.test(text)) return ["Compare companies", "Explore verified startups", "Find roles at these companies"];
+            if (/job|role|career/.test(text)) return ["Help me tailor my resume", "Prepare for an interview", "Find internships"];
+            return ["Find jobs", "Find internships", "Get resume tips"];
+        }
+
+        function addFollowupChips(messageElement, reply) {
+            const group = document.createElement("div");
+            group.className = "chatbot-followups";
+            group.setAttribute("aria-label", "Suggested follow-up questions");
+            followupSuggestions(reply).slice(0, 3).forEach((question) => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = question;
+                button.dataset.question = question;
+                group.appendChild(button);
+            });
+            messageElement.appendChild(group);
+        }
+
+        async function ensureServerConversation() {
+            if (currentConversationId) return currentConversationId;
+            const response = await requestApi("/api/chat/conversations", {
+                method: "POST", body: JSON.stringify({ title: "New chat" })
+            });
+            if (!response.ok) throw new Error("Could not save this conversation");
+            const result = await response.json();
+            currentConversationId = result.id;
+            return currentConversationId;
+        }
+
+        async function persistServerExchange(userMessage, assistantMessage) {
+            if (!signedInHistory) return;
+            try {
+                const id = await ensureServerConversation();
+                await requestApi(`/api/chat/conversations/${encodeURIComponent(id)}/messages`, {
+                    method: "POST",
+                    body: JSON.stringify({ messages: [
+                        { role: "user", content: userMessage },
+                        { role: "assistant", content: assistantMessage }
+                    ] })
+                });
+                loadServerHistory(true);
+            } catch (error) {
+                // The current tab's conversation remains available if persistence is offline.
+            }
         }
 
         function normalizeChatMarkup(message) {
@@ -491,7 +673,10 @@
                 content.appendChild(fallback);
             }
 
-            messageElement.replaceChildren(content);
+            messageElement.querySelectorAll(":scope > .chatbot-rich-content, :scope > .chatbot-typing, :scope > p")
+                .forEach((node) => node.remove());
+            const timestamp = messageElement.querySelector(":scope > .chatbot-timestamp");
+            messageElement.insertBefore(content, timestamp || null);
             return content;
         }
 
@@ -568,39 +753,102 @@
 
         async function sendMessage(message) {
             const cleanedMessage = message.trim();
-
             if (!cleanedMessage || isSending || isRestoring) return;
 
             addMessage(cleanedMessage, "user");
             input.value = "";
+            charCount.textContent = "0/500";
+            quickActions.hidden = true;
             conversation.push({ role: "user", content: cleanedMessage });
             while (conversation.length > 18) conversation.shift();
             persistConversation();
-            const pendingMessage = addMessage("Thinking…", "bot");
-            const pendingText = pendingMessage.querySelector("p");
+            const pendingMessage = addMessage("", "bot");
+            addTypingIndicator(pendingMessage);
             isSending = true;
             setEyesThinking(true);
-            input.disabled = true;
             sendButton.disabled = true;
+            stopButton.hidden = false;
+            activeController = new AbortController();
 
             try {
-                const response = await fetch(window.CareerConnect.apiUrl("/api/chat"), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    credentials: "include",
-                    body: JSON.stringify({ messages: conversation })
+                const requestBody = JSON.stringify({ messages: conversation.slice(-18) });
+                let response = await requestApi("/api/chat/stream", {
+                    method: "POST", body: requestBody, signal: activeController.signal
                 });
-                const result = await response.json();
-                if (!response.ok || typeof result.reply !== "string") {
-                    throw new Error(result.error || "The assistant could not answer right now.");
+                let reply = "";
+                let listings = [];
+                if (!response.ok) {
+                    const errorResult = await response.json().catch(() => ({}));
+                    if (response.status === 404 || response.status === 501) {
+                        response = await requestApi("/api/chat", {
+                            method: "POST", body: requestBody, signal: activeController.signal
+                        });
+                        const result = await response.json();
+                        if (!response.ok || typeof result.reply !== "string") {
+                            throw new Error(result.error || "The assistant could not answer right now.");
+                        }
+                        reply = result.reply;
+                        listings = result.listings;
+                    } else {
+                        throw new Error(errorResult.error || "The assistant could not answer right now.");
+                    }
+                } else if (response.body && response.body.getReader) {
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    let buffer = "";
+                    let renderQueued = false;
+                    const renderStreamedReply = () => {
+                        renderQueued = false;
+                        if (reply) renderAssistantMessage(pendingMessage, reply);
+                        messages.scrollTop = messages.scrollHeight;
+                    };
+                    while (true) {
+                        const chunk = await reader.read();
+                        if (chunk.done) break;
+                        buffer += decoder.decode(chunk.value, { stream: true });
+                        const events = buffer.split("\n\n");
+                        buffer = events.pop() || "";
+                        for (const event of events) {
+                            const dataLine = event.split("\n").find((line) => line.startsWith("data:"));
+                            if (!dataLine) continue;
+                            let frame;
+                            try { frame = JSON.parse(dataLine.slice(5).trim()); } catch (error) { continue; }
+                            if (frame.type === "token" && typeof frame.token === "string") {
+                                reply += frame.token;
+                                if (!renderQueued) {
+                                    renderQueued = true;
+                                    window.requestAnimationFrame(renderStreamedReply);
+                                }
+                            } else if (frame.type === "done") {
+                                listings = frame.listings;
+                            } else if (frame.type === "error") {
+                                throw new Error(frame.error || "The assistant could not answer right now.");
+                            }
+                        }
+                    }
+                    if (!reply) throw new Error("The assistant returned an empty response.");
+                    await renderAssistantMessage(pendingMessage, reply);
+                } else {
+                    const fallbackResponse = await requestApi("/api/chat", {
+                        method: "POST", body: requestBody, signal: activeController.signal
+                    });
+                    const result = await fallbackResponse.json();
+                    if (!fallbackResponse.ok || typeof result.reply !== "string") {
+                        throw new Error(result.error || "The assistant could not answer right now.");
+                    }
+                    reply = result.reply;
+                    listings = result.listings;
                 }
 
-                await renderAssistantMessage(pendingMessage, result.reply);
-                addListingCards(pendingMessage, result.listings);
-                conversation.push({ role: "assistant", content: result.reply });
+                await renderAssistantMessage(pendingMessage, reply);
+                addListingCards(pendingMessage, listings);
+                conversation.push({ role: "assistant", content: reply });
                 while (conversation.length > 18) conversation.shift();
                 persistConversation();
-                const navigationLink = getNavigationLink(cleanedMessage) || getNavigationLink(result.reply);
+                await persistServerExchange(cleanedMessage, reply);
+                addFeedbackControls(pendingMessage);
+                addFollowupChips(pendingMessage, reply);
+                const navigationLink = getNavigationLink(cleanedMessage) || getNavigationLink(reply);
                 if (navigationLink && !pendingMessage.querySelector("a")) {
                     const linkElement = document.createElement("a");
                     linkElement.className = "chatbot-link";
@@ -609,19 +857,41 @@
                     pendingMessage.appendChild(linkElement);
                 }
             } catch (error) {
-                pendingText.textContent = error.message || "The assistant is temporarily unavailable. Please try again.";
+                const errorText = document.createElement("p");
+                errorText.className = "chatbot-error-text";
+                errorText.textContent = error.name === "AbortError"
+                    ? "Response stopped. You can send another message."
+                    : (error.message || "The assistant is temporarily unavailable. Please try again.");
+                pendingMessage.replaceChildren(errorText);
             } finally {
                 isSending = false;
+                activeController = null;
                 setEyesThinking(false);
-                input.disabled = false;
                 sendButton.disabled = false;
+                stopButton.hidden = true;
                 input.focus();
             }
         }
 
+        messages.addEventListener("click", (event) => {
+            if (isSending) return;
+            const button = event.target.closest("button[data-question]");
+            if (button) sendMessage(button.dataset.question);
+        });
+
         launcher.addEventListener("click", openChat);
         closeButton.addEventListener("click", closeChat);
-        clearButton.addEventListener("click", clearConversation);
+        newChatButton.addEventListener("click", clearConversation);
+        historyToggle.addEventListener("click", () => {
+            historyPanel.hidden = !historyPanel.hidden;
+            historyToggle.setAttribute("aria-expanded", String(!historyPanel.hidden));
+        });
+        stopButton.addEventListener("click", () => {
+            if (activeController) activeController.abort();
+        });
+        input.addEventListener("input", () => {
+            charCount.textContent = `${input.value.length}/500`;
+        });
 
         form.addEventListener("submit", (event) => {
             event.preventDefault();

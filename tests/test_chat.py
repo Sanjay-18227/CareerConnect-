@@ -29,6 +29,16 @@ class MockGroqResponse:
         }).encode("utf-8")
 
 
+class MockGroqStreamResponse:
+    def __iter__(self):
+        yield b'data: {"choices":[{"delta":{"content":"Grounded "}}]}\n'
+        yield b'data: {"choices":[{"delta":{"content":"stream reply."}}]}\n'
+        yield b'data: [DONE]\n'
+
+    def close(self):
+        pass
+
+
 class ChatEndpointTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -54,7 +64,7 @@ class ChatEndpointTests(unittest.TestCase):
         server.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
 
-    def request(self, payload, forwarded_for=None, session_token=None):
+    def request(self, payload, forwarded_for=None, session_token=None, path="/api/chat", method="POST"):
         connection = http.client.HTTPConnection(
             "127.0.0.1", self.httpd.server_address[1], timeout=5
         )
@@ -63,7 +73,7 @@ class ChatEndpointTests(unittest.TestCase):
             headers["X-Forwarded-For"] = forwarded_for
         if session_token:
             headers["Cookie"] = "%s=%s" % (server.SESSION_COOKIE_NAME, session_token)
-        connection.request("POST", "/api/chat", json.dumps(payload), headers)
+        connection.request(method, path, json.dumps(payload) if method != "GET" else None, headers)
         response = connection.getresponse()
         result = response.status, response.read(), response.headers
         connection.close()
@@ -240,6 +250,91 @@ class ChatEndpointTests(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertNotIn(api_key.encode("utf-8"), body)
         self.assertNotIn(api_key, "\n".join(captured.output))
+
+    def test_stream_endpoint_emits_tokens_and_terminal_listings(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}), \
+                patch("server.urllib.request.urlopen", return_value=MockGroqStreamResponse()) as upstream:
+            status, body, headers = self.request(
+                self.valid_payload(), path="/api/chat/stream"
+            )
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", headers["Content-Type"])
+        text = body.decode("utf-8")
+        self.assertIn('"token": "Grounded "', text)
+        self.assertIn('"token": "stream reply."', text)
+        self.assertIn('"type": "done"', text)
+        request_payload = json.loads(upstream.call_args.args[0].data.decode("utf-8"))
+        self.assertIs(request_payload["stream"], True)
+
+    def test_signed_in_conversations_persist_with_owner_checks_and_feedback(self):
+        now = server.utc_timestamp()
+        with server.db() as conn:
+            cursor = conn.execute(
+                "INSERT INTO users (email, name, phone, role, terms_accepted_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("history@example.com", "History User", "5551234567", "student", now, now),
+            )
+            user_id = cursor.lastrowid
+            token = "chat-history-session"
+            conn.execute(
+                "INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                (server.session_token_hash(token), user_id, str(int(server.time.time()) + 600)),
+            )
+
+        status, body, _ = self.request({}, path="/api/chat/conversations", method="GET")
+        self.assertEqual(status, 401)
+        status, body, _ = self.request(
+            {"title": "New chat"}, session_token=token, path="/api/chat/conversations"
+        )
+        self.assertEqual(status, 201)
+        conversation_id = json.loads(body)["id"]
+        status, _, _ = self.request({
+            "messages": [
+                {"role": "user", "content": "Find internships"},
+                {"role": "assistant", "content": "Here are career tips."},
+            ]
+        }, session_token=token, path="/api/chat/conversations/%s/messages" % conversation_id)
+        self.assertEqual(status, 200)
+        status, body, _ = self.request(
+            {}, session_token=token, path="/api/chat/conversations", method="GET"
+        )
+        self.assertEqual(status, 200)
+        saved = json.loads(body)["conversations"]
+        self.assertEqual(saved[0]["messages"][-1]["content"], "Here are career tips.")
+        self.assertEqual(self.request({
+            "rating": 1, "conversation_id": conversation_id
+        }, session_token=token, path="/api/chat/feedback")[0], 200)
+        self.assertEqual(self.request({
+            "messages": [{"role": "user", "content": "Nope"}]
+        }, path="/api/chat/conversations/%s/messages" % conversation_id)[0], 401)
+        with server.db() as conn:
+            feedback = conn.execute(
+                "SELECT user_id, conversation_id, rating FROM chat_feedback"
+            ).fetchone()
+        self.assertEqual(tuple(feedback), (user_id, conversation_id, 1))
+
+    def test_anonymous_feedback_stores_rating_only(self):
+        status, _, _ = self.request({"rating": -1}, path="/api/chat/feedback")
+        self.assertEqual(status, 200)
+        with server.db() as conn:
+            row = conn.execute(
+                "SELECT conversation_id, user_id, rating FROM chat_feedback"
+            ).fetchone()
+        self.assertEqual(tuple(row), (None, None, -1))
+
+    def test_chat_statistics_require_admin_token_and_exclude_messages(self):
+        with patch.object(server, "ADMIN_TOKEN", "admin-secret"):
+            status, _, _ = self.request({}, path="/api/admin/chat-stats", method="GET")
+            self.assertEqual(status, 401)
+            connection = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=5)
+            connection.request("GET", "/api/admin/chat-stats", headers={"Authorization": "Bearer admin-secret"})
+            response = connection.getresponse()
+            status, body = response.status, response.read()
+            connection.close()
+        self.assertEqual(status, 200)
+        stats = json.loads(body)
+        self.assertIn("top_keywords", stats)
+        self.assertNotIn("content", stats)
 
 
 if __name__ == "__main__":

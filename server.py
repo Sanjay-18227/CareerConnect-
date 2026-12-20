@@ -1,5 +1,6 @@
 import csv
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import io
@@ -337,6 +338,29 @@ def init_db(seed_external_catalog=False, catalog_source_path=None):
             oauth_nonce TEXT,
             pending_google_json TEXT
         );
+        CREATE TABLE IF NOT EXISTS chat_conversations (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL DEFAULT 'New chat',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS chat_messages_conversation_idx
+            ON chat_messages(conversation_id, id);
+        CREATE TABLE IF NOT EXISTS chat_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id TEXT REFERENCES chat_conversations(id) ON DELETE CASCADE,
+            user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            rating INTEGER NOT NULL CHECK(rating IN (-1, 1)),
+            created_at TEXT NOT NULL
+        );
         """)
         user_columns = {
             row["name"]: row["name"]
@@ -362,6 +386,9 @@ def init_db(seed_external_catalog=False, catalog_source_path=None):
                     "ALTER TABLE users ADD COLUMN %s %s"
                     % (column, column_type)
                 )
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute("DELETE FROM chat_conversations WHERE updated_at < ?", (cutoff,))
+        conn.execute("DELETE FROM chat_feedback WHERE created_at < ?", (cutoff,))
     if database_is_new and seed_external_catalog:
         seed_public_catalog(catalog_source_path)
 
@@ -783,6 +810,10 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             return self.send_json({"name": pending["name"], "email": pending["email"]})
         if path == "/api/status":
             return self.send_json({"ok": True, "admin_configured": bool(ADMIN_TOKEN)})
+        if path == "/api/chat/conversations":
+            return self.chat_conversations()
+        if path == "/api/admin/chat-stats":
+            return self.chat_statistics()
         if path == "/api/jobs":
             return self.api_opportunities("job", params)
         if path == "/api/internships":
@@ -869,25 +900,25 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             return None
         return payload
 
-    def chat_completion(self, payload):
+    def build_chat_request(self, payload):
         api_key = os.environ.get("GROQ_API_KEY", "").strip()
         if not api_key:
-            return self.send_json({"error": "The chat assistant is not configured"}, 503)
+            return None, {"error": "The chat assistant is not configured"}, 503
 
         messages = payload.get("messages")
         if not isinstance(messages, list) or not 1 <= len(messages) <= 20:
-            return self.send_json({"error": "Send between 1 and 20 conversation messages"}, 400)
+            return None, {"error": "Send between 1 and 20 conversation messages"}, 400
 
         validated_messages = []
         for message in messages:
             if not isinstance(message, dict):
-                return self.send_json({"error": "Each message must contain a role and content"}, 400)
+                return None, {"error": "Each message must contain a role and content"}, 400
             role = message.get("role")
             content = message.get("content")
             if role not in ("user", "assistant"):
-                return self.send_json({"error": "Message role must be user or assistant"}, 400)
+                return None, {"error": "Message role must be user or assistant"}, 400
             if not isinstance(content, str) or not content.strip() or len(content) > 2000:
-                return self.send_json({"error": "Message content must be 1 to 2000 characters"}, 400)
+                return None, {"error": "Message content must be 1 to 2000 characters"}, 400
             validated_messages.append({"role": role, "content": content.strip()})
 
         latest_user_message = next(
@@ -948,10 +979,17 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             "messages": prompt_messages,
             "temperature": 0.7,
             "max_completion_tokens": 800,
-        }).encode("utf-8")
+        })
+        return (api_key, request_body, listings[:3]), None, 200
+
+    def groq_request(self, api_key, request_body, stream=False):
+        if stream:
+            request_body = json.loads(request_body)
+            request_body["stream"] = True
+            request_body = json.dumps(request_body)
         request = urllib.request.Request(
             GROQ_CHAT_URL,
-            data=request_body,
+            data=request_body.encode("utf-8"),
             headers={
                 "Authorization": "Bearer " + api_key,
                 "Content-Type": "application/json",
@@ -961,7 +999,10 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         )
 
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            response = urllib.request.urlopen(request, timeout=30)
+            if stream:
+                return response
+            with response:
                 result = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             try:
@@ -991,8 +1032,8 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
                 safe_body or "<empty>",
             )
             if error.code == 429:
-                return self.send_json({"error": "The chat assistant is busy. Please try again shortly"}, 503)
-            return self.send_json({"error": "The chat assistant could not complete the request"}, 502)
+                raise RuntimeError("upstream-rate-limit")
+            raise RuntimeError("upstream-http-error")
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             reason = getattr(error, "reason", error)
             LOGGER.warning(
@@ -1000,10 +1041,24 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
                 type(error).__name__,
                 safe_groq_diagnostic(reason, api_key),
             )
-            return self.send_json({"error": "The chat assistant is temporarily unavailable"}, 502)
+            raise RuntimeError("upstream-unavailable")
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
             LOGGER.warning("Groq chat response was not valid JSON")
-            return self.send_json({"error": "The chat assistant returned an invalid response"}, 502)
+            raise RuntimeError("upstream-invalid-response")
+
+        return result
+
+    def chat_completion(self, payload):
+        prepared, error, status = self.build_chat_request(payload)
+        if error:
+            return self.send_json(error, status)
+        api_key, request_body, listings = prepared
+        try:
+            result = self.groq_request(api_key, request_body)
+        except RuntimeError as error:
+            status = 503 if str(error) == "upstream-rate-limit" else 502
+            message = "The chat assistant is busy. Please try again shortly" if status == 503 else "The chat assistant could not complete the request"
+            return self.send_json({"error": message}, status)
 
         try:
             reply = result["choices"][0]["message"]["content"]
@@ -1012,6 +1067,218 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         if not isinstance(reply, str) or not reply.strip():
             return self.send_json({"error": "The chat assistant returned an empty response"}, 502)
         return self.send_json({"reply": reply.strip(), "listings": listings[:3]})
+
+    def stream_chat_completion(self, payload):
+        prepared, error, status = self.build_chat_request(payload)
+        if error:
+            return self.send_json(error, status)
+        api_key, request_body, listings = prepared
+        try:
+            response = self.groq_request(api_key, request_body, stream=True)
+        except RuntimeError as error:
+            message = (
+                "The chat assistant is busy. Please try again shortly"
+                if str(error) == "upstream-rate-limit"
+                else "The chat assistant could not complete the request"
+            )
+            self.send_response(200)
+            self.add_cors_headers()
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.end_headers()
+            frame = {"type": "error", "error": message}
+            self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+            return
+
+        self.send_response(200)
+        self.add_cors_headers()
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        try:
+            for raw_line in response:
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                    token = chunk["choices"][0].get("delta", {}).get("content")
+                except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(token, str) and token:
+                    self.wfile.write(("data: " + json.dumps({"type": "token", "token": token}) + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
+            self.wfile.write(("data: " + json.dumps({"type": "done", "listings": listings}) + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (urllib.error.URLError, TimeoutError, OSError):
+            frame = {"type": "error", "error": "The chat assistant is temporarily unavailable"}
+            try:
+                self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        finally:
+            response.close()
+
+    def signed_in_chat_user(self):
+        session, _ = self.request_session()
+        user = self.session_user(session)
+        if not user:
+            self.send_json({"error": "Sign-in required"}, 401)
+            return None
+        return user
+
+    def chat_conversations(self):
+        user = self.signed_in_chat_user()
+        if not user:
+            return
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, title, created_at, updated_at FROM chat_conversations "
+                "WHERE user_id=? ORDER BY updated_at DESC LIMIT 20", (user["id"],)
+            ).fetchall()
+            result = []
+            for row in rows:
+                messages = conn.execute(
+                    "SELECT role, content, created_at FROM chat_messages "
+                    "WHERE conversation_id=? ORDER BY id DESC LIMIT 50", (row["id"],)
+                ).fetchall()
+                result.append({
+                    "id": row["id"], "title": row["title"],
+                    "created_at": row["created_at"], "updated_at": row["updated_at"],
+                    "messages": [dict(item) for item in reversed(messages)],
+                })
+        return self.send_json({"conversations": result})
+
+    def create_chat_conversation(self, payload):
+        user = self.signed_in_chat_user()
+        if not user:
+            return
+        title = payload.get("title", "New chat")
+        if not isinstance(title, str) or len(title) > 120:
+            return self.send_json({"error": "Chat title must be 120 characters or fewer"}, 400)
+        now = utc_timestamp()
+        conversation_id = secrets.token_urlsafe(18)
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO chat_conversations (id, user_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (conversation_id, user["id"], title.strip() or "New chat", now, now),
+            )
+            conn.execute(
+                "DELETE FROM chat_conversations WHERE user_id=? AND id NOT IN "
+                "(SELECT id FROM chat_conversations WHERE user_id=? "
+                "ORDER BY updated_at DESC LIMIT 20)", (user["id"], user["id"]),
+            )
+        return self.send_json({"id": conversation_id}, 201)
+
+    def save_chat_messages(self, conversation_id, payload):
+        user = self.signed_in_chat_user()
+        if not user:
+            return
+        new_messages = payload.get("messages")
+        if not isinstance(new_messages, list) or not 1 <= len(new_messages) <= 2:
+            return self.send_json({"error": "One or two messages are required"}, 400)
+        cleaned = []
+        for message in new_messages:
+            if (not isinstance(message, dict) or message.get("role") not in ("user", "assistant")
+                    or not isinstance(message.get("content"), str)
+                    or not message["content"].strip() or len(message["content"]) > 2000):
+                return self.send_json({"error": "Invalid chat message"}, 400)
+            cleaned.append((message["role"], message["content"].strip()))
+        now = utc_timestamp()
+        with db() as conn:
+            conversation = conn.execute(
+                "SELECT id FROM chat_conversations WHERE id=? AND user_id=?",
+                (conversation_id, user["id"]),
+            ).fetchone()
+            if not conversation:
+                return self.send_json({"error": "Conversation not found"}, 404)
+            count = conn.execute(
+                "SELECT COUNT(*) FROM chat_messages WHERE conversation_id=?", (conversation_id,)
+            ).fetchone()[0]
+            if count + len(cleaned) > 50:
+                return self.send_json({"error": "This conversation has reached its message limit"}, 400)
+            conn.executemany(
+                "INSERT INTO chat_messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                [(conversation_id, role, content, now) for role, content in cleaned],
+            )
+            first_user = next((content for role, content in cleaned if role == "user"), None)
+            if first_user:
+                conn.execute(
+                    "UPDATE chat_conversations SET title=?, updated_at=? WHERE id=? AND user_id=?",
+                    (first_user[:80], now, conversation_id, user["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE chat_conversations SET updated_at=? WHERE id=? AND user_id=?",
+                    (now, conversation_id, user["id"]),
+                )
+            conn.execute(
+                "DELETE FROM chat_messages WHERE conversation_id=? AND id NOT IN "
+                "(SELECT id FROM chat_messages WHERE conversation_id=? ORDER BY id DESC LIMIT 50)",
+                (conversation_id, conversation_id),
+            )
+        return self.send_json({"ok": True})
+
+    def record_chat_feedback(self, payload):
+        session, _ = self.request_session()
+        user = self.session_user(session)
+        rating = payload.get("rating")
+        if type(rating) is not int or rating not in (-1, 1):
+            return self.send_json({"error": "Rating must be thumbs up or thumbs down"}, 400)
+        conversation_id = payload.get("conversation_id")
+        if user:
+            if not isinstance(conversation_id, str):
+                return self.send_json({"error": "Conversation id is required"}, 400)
+            with db() as conn:
+                owned = conn.execute(
+                    "SELECT 1 FROM chat_conversations WHERE id=? AND user_id=?",
+                    (conversation_id, user["id"]),
+                ).fetchone()
+                if not owned:
+                    return self.send_json({"error": "Conversation not found"}, 404)
+                conn.execute(
+                    "INSERT INTO chat_feedback (conversation_id, user_id, rating, created_at) VALUES (?, ?, ?, ?)",
+                    (conversation_id, user["id"], rating, utc_timestamp()),
+                )
+        else:
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO chat_feedback (conversation_id, user_id, rating, created_at) VALUES (NULL, NULL, ?, ?)",
+                    (rating, utc_timestamp()),
+                )
+        return self.send_json({"ok": True})
+
+    def chat_statistics(self):
+        if not authorized(self.headers):
+            return self.send_json({"error": "Admin authorization required"}, 401)
+        with db() as conn:
+            counts = {
+                "conversations": conn.execute("SELECT COUNT(*) FROM chat_conversations").fetchone()[0],
+                "messages": conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0],
+                "feedback": conn.execute("SELECT COUNT(*) FROM chat_feedback").fetchone()[0],
+                "positive_feedback": conn.execute("SELECT COUNT(*) FROM chat_feedback WHERE rating=1").fetchone()[0],
+            }
+            user_messages = conn.execute(
+                "SELECT content FROM chat_messages WHERE role='user' ORDER BY id DESC LIMIT 10000"
+            ).fetchall()
+        keywords = {}
+        for row in user_messages:
+            for term in extract_chat_keywords(row["content"]):
+                keywords[term] = keywords.get(term, 0) + 1
+        counts["top_keywords"] = [
+            {"keyword": word, "count": count}
+            for word, count in sorted(keywords.items(), key=lambda item: (-item[1], item[0]))[:10]
+        ]
+        return self.send_json(counts)
 
     def register_password_user(self, payload):
         name = payload.get("name")
@@ -1290,7 +1557,7 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             self.send_response(204)
             self.add_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Content-Length", "0")
         else:
             self.send_response(403)
@@ -1299,7 +1566,7 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/chat":
+        if parsed.path in ("/api/chat", "/api/chat/stream"):
             forwarded_for = self.headers.get("X-Forwarded-For", "")
             client_ip = (forwarded_for.split(",", 1)[0].strip()[:128]
                          if forwarded_for else str(self.client_address[0]))
@@ -1320,7 +1587,27 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             payload = self.read_json()
             if payload is None:
                 return
+            if parsed.path == "/api/chat/stream":
+                return self.stream_chat_completion(payload)
             return self.chat_completion(payload)
+        if parsed.path == "/api/chat/conversations":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.create_chat_conversation(payload)
+        if parsed.path.startswith("/api/chat/conversations/") and parsed.path.endswith("/messages"):
+            conversation_id = urllib.parse.unquote(
+                parsed.path[len("/api/chat/conversations/"):-len("/messages")].rstrip("/")
+            )
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.save_chat_messages(conversation_id, payload)
+        if parsed.path == "/api/chat/feedback":
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.record_chat_feedback(payload)
         if parsed.path == "/api/auth/register":
             payload = self.read_json()
             if payload is None:

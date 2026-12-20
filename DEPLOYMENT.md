@@ -45,7 +45,13 @@ repository variables.
 
 GitHub Pages serves only the static chatbot interface. Set the Pages repository
 variable `CAREERCONNECT_API_BASE` to the public Railway URL so the browser sends
-chat requests to the backend `/api/chat` endpoint.
+chat requests to the backend `/api/chat/stream` endpoint. The frontend falls
+back to `/api/chat` when streaming is unavailable. Signed-in chat history and
+feedback are stored in the Railway database; anonymous history remains in the
+browser session and anonymous feedback stores only its rating. Conversations
+older than 90 days are purged at startup, and the admin-only
+`GET /api/admin/chat-stats` endpoint returns aggregate counts and common message
+keywords without user identifiers or message contents.
 
 Railway supplies `PORT`. The included `Procfile` binds the server on all
 interfaces; set `HOST=0.0.0.0` as a Railway variable as well. On the first
