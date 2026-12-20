@@ -10,3 +10,6 @@ dist/
 build/
 _site/
 .pytest_cache/
+backups/
+*.db
+!careerconnect.db

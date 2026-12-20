@@ -56,14 +56,14 @@
                         <div class="chatbot-avatar"></div>
                         <div>
                             <div class="chatbot-title">CareerConnect Assistant</div>
-                            <div class="chatbot-status">Online · Career Guide</div>
+                            <div class="chatbot-status"><span class="chatbot-online-dot" aria-hidden="true"></span>Online · Career Guide</div>
                         </div>
                     </div>
 
                     <div class="chatbot-header-actions">
-                        <button class="chatbot-header-action" id="chatbot-history-toggle" type="button" aria-expanded="false">History</button>
-                        <button class="chatbot-header-action" id="chatbot-new-chat" type="button">New chat</button>
-                        <button class="chatbot-close" id="chatbot-close" type="button" aria-label="Close chatbot">&times;</button>
+                        <button class="chatbot-header-action" id="chatbot-history-toggle" type="button" aria-label="Show chat history" title="History" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></button>
+                        <button class="chatbot-header-action" id="chatbot-new-chat" type="button" aria-label="Start a new chat" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg></button>
+                        <button class="chatbot-close" id="chatbot-close" type="button" aria-label="Close chatbot" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
                     </div>
                 </header>
 
@@ -136,26 +136,14 @@
                 const eye = document.createElementNS(namespace, "g");
                 eye.setAttribute("class", "chatbot-eye-unit");
 
-                const white = document.createElementNS(namespace, "ellipse");
-                white.setAttribute("class", "chatbot-eye-white");
-                white.setAttribute("cx", String(centerX));
-                white.setAttribute("cy", "30");
-                white.setAttribute("rx", "18");
-                white.setAttribute("ry", "21");
-                eye.appendChild(white);
-
-                const pupil = document.createElementNS(namespace, "circle");
-                pupil.setAttribute("class", "chatbot-eye-pupil");
-                pupil.setAttribute("cx", String(centerX));
-                pupil.setAttribute("cy", "28");
-                pupil.setAttribute("r", "6");
-                eye.appendChild(pupil);
-                pupils.push({ element: pupil, centerX: centerX });
-
-                const smile = document.createElementNS(namespace, "path");
-                smile.setAttribute("class", "chatbot-eye-smile");
-                smile.setAttribute("d", centerX === 30 ? "M15 35 Q30 45 45 35" : "M55 35 Q70 45 85 35");
-                eye.appendChild(smile);
+                const oval = document.createElementNS(namespace, "ellipse");
+                oval.setAttribute("class", "chatbot-eye-oval");
+                oval.setAttribute("cx", String(centerX));
+                oval.setAttribute("cy", "30");
+                oval.setAttribute("rx", "14");
+                oval.setAttribute("ry", "18");
+                eye.appendChild(oval);
+                pupils.push({ element: oval, centerX: centerX });
                 svg.appendChild(eye);
             });
             return { svg: svg, pupils: pupils };
@@ -203,13 +191,15 @@
         }
 
         function drawPupils() {
+            const offsetX = Math.max(-4.2, Math.min(4.2, pupilX));
+            const offsetY = Math.max(-4.2, Math.min(4.2, pupilY));
             launcherEyes.pupils.forEach((pupil) => {
-                pupil.element.setAttribute("cx", String(pupil.centerX + pupilX));
-                pupil.element.setAttribute("cy", String(28 + pupilY));
+                pupil.element.setAttribute("cx", String(pupil.centerX + offsetX));
+                pupil.element.setAttribute("cy", String(30 + offsetY));
             });
             avatarEyes.pupils.forEach((pupil) => {
-                pupil.element.setAttribute("cx", String(pupil.centerX + pupilX * .72));
-                pupil.element.setAttribute("cy", String(28 + pupilY * .72));
+                pupil.element.setAttribute("cx", String(pupil.centerX + offsetX * .72));
+                pupil.element.setAttribute("cy", String(30 + offsetY * .72));
             });
         }
 
@@ -221,7 +211,7 @@
 
             if (eyesThinking) {
                 targetX = Math.sin(now / 360) * 3.5;
-                targetY = -5;
+                targetY = -4.2;
             } else if (!touchDevice && now - lastPointerMove < 2000) {
                 const rect = launcher.getBoundingClientRect();
                 [targetX, targetY] = launcherEyes.pupils.reduce((vector, pupil) => {
@@ -230,12 +220,14 @@
                     const dx = pointerX - eyeX;
                     const dy = pointerY - eyeY;
                     const distance = Math.hypot(dx, dy) || 1;
-                    vector[0] += (dx / distance) * 5.2;
-                    vector[1] += (dy / distance) * 5.2;
+                    vector[0] += (dx / distance) * 4.2;
+                    vector[1] += (dy / distance) * 4.2;
                     return vector;
                 }, [0, 0]);
                 targetX /= launcherEyes.pupils.length;
                 targetY /= launcherEyes.pupils.length;
+                targetX = Math.max(-4.2, Math.min(4.2, targetX));
+                targetY = Math.max(-4.2, Math.min(4.2, targetY));
             }
 
             pupilX += (targetX - pupilX) * .18;
@@ -270,8 +262,8 @@
             if (destroyed || document.hidden || reduceMotion.matches) return;
             idleTimer = window.setTimeout(() => {
                 if (touchDevice || performance.now() - lastPointerMove >= 2000) {
-                    targetX = randomBetween(-4.5, 4.5);
-                    targetY = randomBetween(-3.5, 3.5);
+                    targetX = randomBetween(-4.2, 4.2);
+                    targetY = randomBetween(-4.2, 4.2);
                 }
                 scheduleIdleGlance();
             }, randomBetween(2000, 4000));
@@ -506,8 +498,8 @@
             if (sender === "bot") {
                 const avatarDot = document.createElement("span");
                 avatarDot.className = "chatbot-message-avatar";
-                avatarDot.textContent = "CC";
                 avatarDot.setAttribute("aria-hidden", "true");
+                avatarDot.appendChild(createEyeIcon("chatbot-eye-icon chatbot-message-eyes").svg);
                 messageElement.appendChild(avatarDot);
             }
             // Use textContent so user messages cannot inject HTML.
@@ -716,6 +708,32 @@
                 applyLink.target = "_blank";
                 applyLink.rel = "noopener noreferrer";
                 card.appendChild(applyLink);
+
+                if (typeof listing.opportunity_id === "string" && listing.opportunity_id) {
+                    const saveButton = document.createElement("button");
+                    saveButton.type = "button";
+                    saveButton.className = "chatbot-save-listing";
+                    const knownSaved = window.CareerConnect.savedOpportunityIds;
+                    const isAlreadySaved = Array.isArray(knownSaved) && knownSaved.includes(listing.opportunity_id);
+                    saveButton.textContent = isAlreadySaved ? "Saved" : "Save";
+                    saveButton.setAttribute("aria-pressed", String(isAlreadySaved));
+                    window.CareerConnect.loadSavedOpportunities().then((savedIds) => {
+                        const saved = savedIds.includes(listing.opportunity_id);
+                        saveButton.textContent = saved ? "Saved" : "Save";
+                        saveButton.setAttribute("aria-pressed", String(saved));
+                    }).catch(() => {});
+                    saveButton.addEventListener("click", async () => {
+                        try {
+                            const isSaved = await window.CareerConnect.toggleSavedOpportunity(listing.opportunity_id);
+                            if (isSaved === false) return;
+                            saveButton.textContent = isSaved ? "Saved" : "Save";
+                            saveButton.setAttribute("aria-pressed", String(isSaved));
+                        } catch (error) {
+                            window.CareerConnect.showToast("Could not save this opportunity. Please try again.");
+                        }
+                    });
+                    card.appendChild(saveButton);
+                }
                 cards.appendChild(card);
             });
 
@@ -885,6 +903,8 @@
         historyToggle.addEventListener("click", () => {
             historyPanel.hidden = !historyPanel.hidden;
             historyToggle.setAttribute("aria-expanded", String(!historyPanel.hidden));
+            historyToggle.setAttribute("aria-label", historyPanel.hidden ? "Show chat history" : "Hide chat history");
+            historyToggle.title = historyPanel.hidden ? "History" : "Hide history";
         });
         stopButton.addEventListener("click", () => {
             if (activeController) activeController.abort();

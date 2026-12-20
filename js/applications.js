@@ -78,7 +78,7 @@
         }
       });
     }
-    applicationForm.addEventListener('submit', function (event) {
+    applicationForm.addEventListener('submit', async function (event) {
       event.preventDefault();
       var valid = validateRequired(applicationForm);
       var phone = applicationForm.elements.phone;
@@ -115,8 +115,6 @@
         if (firstInvalid) firstInvalid.focus();
         return;
       }
-      var applications = cc.getStored('cc-applications', []);
-      if (!Array.isArray(applications)) applications = [];
       var record = {
         role: applicationRole,
         company: applicationCompany || 'CareerConnect',
@@ -135,14 +133,42 @@
         linkedin: applicationForm.elements.linkedin.value.trim(),
         portfolio: applicationForm.elements.portfolio.value.trim()
       };
-      applications.push(record);
-      if (!cc.setStored('cc-applications', applications)) return;
+      var signedInUser = await cc.getCurrentUser();
+      if (signedInUser) {
+        try {
+          var apiResponse = await fetch(cc.apiUrl('/api/me/applications'), {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              opportunity_id: applicationId || null,
+              title: record.role,
+              company: record.company,
+              application_url: '',
+              status: 'applied',
+              notes: 'Tracked from CareerConnect demo application form.'
+            })
+          });
+          if (!apiResponse.ok) throw new Error('Application could not be saved.');
+        } catch (error) {
+          cc.showToast('Your application could not be saved. Please try again.');
+          return;
+        }
+      } else {
+        var applications = cc.getStored('cc-applications', []);
+        if (!Array.isArray(applications)) applications = [];
+        applications.push(record);
+        if (!cc.setStored('cc-applications', applications)) return;
+      }
       applicationForm.closest('#application-form-wrap').hidden = true;
       var success = document.getElementById('application-success');
-      success.innerHTML = '<span class="success-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 12 4.5 4.5L19 7"/></svg></span><span class="success-kicker">DEMO APPLICATION SAVED</span><h2>Congratulations, <span data-success-name></span>!</h2><p>Your demo application for <strong data-success-role></strong> at <strong data-success-company></strong> is saved in this browser with a <strong>Submitted</strong> status.</p><p class="success-disclaimer">It has not been sent to an employer. Your resume was validated but not uploaded.</p><div class="success-actions"><a class="button button-small" href="dashboard.html">View My Applications</a><a class="button button-secondary button-small" href="' + (applicationType === 'internship' ? 'internships.html' : 'jobs.html') + '">Continue exploring</a></div>';
+      success.innerHTML = '<span class="success-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 12 4.5 4.5L19 7"/></svg></span><span class="success-kicker">DEMO APPLICATION SAVED</span><h2>Congratulations, <span data-success-name></span>!</h2><p data-application-storage></p><p class="success-disclaimer">It has not been sent to an employer. Your resume was validated but not uploaded.</p><div class="success-actions"><a class="button button-small" href="dashboard.html">View My Applications</a><a class="button button-secondary button-small" href="' + (applicationType === 'internship' ? 'internships.html' : 'jobs.html') + '">Continue exploring</a></div>';
       success.querySelector('[data-success-name]').textContent = record.name;
       success.querySelector('[data-success-role]').textContent = record.role;
       success.querySelector('[data-success-company]').textContent = record.company;
+      success.querySelector('[data-application-storage]').textContent = signedInUser
+        ? 'Your application tracker entry is saved to your account with Applied status.'
+        : 'Your demo application is saved in this browser with a Submitted status.';
       success.classList.add('is-visible');
       success.focus();
     });

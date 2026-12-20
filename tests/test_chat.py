@@ -134,6 +134,7 @@ class ChatEndpointTests(unittest.TestCase):
         response_payload = json.loads(body)
         self.assertEqual(response_payload["reply"], "A grounded chat reply.")
         self.assertLessEqual(len(response_payload["listings"]), 3)
+        self.assertEqual(response_payload["listings"][0]["opportunity_id"], "match-1")
         self.assertTrue(all(item["application_url"].startswith("https://")
                             for item in response_payload["listings"]))
         sent = json.loads(upstream.call_args.args[0].data.decode("utf-8"))

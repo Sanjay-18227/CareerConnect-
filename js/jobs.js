@@ -6,7 +6,7 @@
 
   var jobs = [];
   cc.jobs = jobs;
-  fetch('/api/jobs')
+  fetch(cc.apiUrl('/api/jobs'))
     .then(function (response) { if (!response.ok) throw new Error('Could not load jobs'); return response.json(); })
     .then(function (payload) {
       var records = Array.isArray(payload) ? payload : payload && payload.items;
@@ -71,6 +71,7 @@
   }
 
   function getSaved() {
+    if (Array.isArray(cc.savedOpportunityIds)) return cc.savedOpportunityIds;
     var value = cc.getStored('cc-saved-jobs', []);
     return Array.isArray(value) ? value : [];
   }
@@ -183,6 +184,7 @@
       window.location.href = 'jobs.html' + (params.toString() ? '?' + params.toString() : '');
     });
     renderDashboard();
+    cc.loadSavedOpportunities().then(function () { renderFeatured(); renderDashboard(); });
     return;
   }
 
@@ -263,23 +265,27 @@
   document.addEventListener('click', handleBookmark);
   window.addEventListener('storage', drawResults);
   drawResults();
+  cc.loadSavedOpportunities().then(function () {
+    renderFeatured();
+    drawResults();
+    renderDashboard();
+  }).catch(function () {});
 
   function handleBookmark(event) {
     var button = event.target.closest('[data-save-job]');
     if (!button) return;
+    event.preventDefault();
     var id = button.getAttribute('data-save-job');
-    var saved = getSaved();
-    if (saved.indexOf(id) !== -1) saved = saved.filter(function (item) { return item !== id; });
-    else saved.push(id);
-    if (cc.setStored('cc-saved-jobs', saved)) {
-      cc.showToast(saved.indexOf(id) !== -1 ? 'Opportunity saved to your demo dashboard.' : 'Opportunity removed from saved items.');
+    cc.toggleSavedOpportunity(id).then(function (saved) {
+      if (saved === false) return;
+      cc.showToast(saved ? 'Opportunity saved to your account.' : 'Opportunity removed from saved items.');
       renderFeatured();
       renderDashboard();
       if (results) drawResults();
-    }
+    }).catch(function () { cc.showToast('Could not update saved opportunities. Please try again.'); });
   }
 
-  function renderDashboard() {
+  function renderLocalDashboard() {
     var savedCount = document.getElementById('saved-count');
     if (!savedCount) return;
     var profile = cc.getStored('cc-demo-profile', {});
@@ -335,4 +341,173 @@
       }).reverse().join('') : '<div class="empty-state"><strong>No demo applications yet</strong><p>Applications you prepare in this browser will appear here.</p><a class="button button-secondary button-small" href="jobs.html">Explore jobs</a></div>';
     }
   }
+
+  var apiDashboardRequest = 0;
+  var oldDataImportPromise = null;
+  function requestApi(path, options) {
+    return fetch(cc.apiUrl(path), Object.assign({ credentials: 'include' }, options || {}));
+  }
+
+  function importOldBrowserData() {
+    if (oldDataImportPromise) return oldDataImportPromise;
+    var savedJobs = cc.getStored('cc-saved-jobs', []);
+    var savedInternships = cc.getStored('cc-saved-internships', []);
+    var oldApplications = cc.getStored('cc-applications', []);
+    var oldProfile = cc.getStored('cc-demo-profile', {});
+    if (!Array.isArray(savedJobs)) savedJobs = [];
+    if (!Array.isArray(savedInternships)) savedInternships = [];
+    if (!Array.isArray(oldApplications)) oldApplications = [];
+    if (!oldProfile || typeof oldProfile !== 'object' || Array.isArray(oldProfile)) oldProfile = {};
+    var savedIds = Array.from(new Set(savedJobs.concat(savedInternships).map(String)));
+    var hasOldData = savedIds.length || oldApplications.length || Object.keys(oldProfile).length;
+    if (!hasOldData) return Promise.resolve();
+    if (savedIds.length > 100 || oldApplications.length > 100) {
+      cc.showToast('Your browser data has more than 100 items. Export or remove some items before importing.');
+      return Promise.resolve();
+    }
+    var profileDetails = {};
+    ['headline', 'education', 'target_role', 'resume_summary'].forEach(function (key) {
+      if (typeof oldProfile[key] === 'string' && oldProfile[key].trim()) profileDetails[key] = oldProfile[key];
+    });
+    if (typeof oldProfile.skills === 'string' && oldProfile.skills.trim()) {
+      profileDetails.skills = oldProfile.skills.split(',').map(function (skill) { return skill.trim(); }).filter(Boolean).slice(0, 50);
+    }
+    oldDataImportPromise = requestApi('/api/me/import-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ saved_ids: savedIds, applications: oldApplications, profile_details: profileDetails })
+    }).then(function (response) {
+      if (!response.ok) throw new Error('Local data import failed');
+      ['cc-saved-jobs', 'cc-saved-internships', 'cc-applications', 'cc-demo-profile'].forEach(function (key) { cc.removeStored(key); });
+    }).catch(function () {
+      oldDataImportPromise = null;
+      cc.showToast('Could not import your browser data yet. It remains in this browser.');
+    });
+  }
+
+  function renderServerDashboard(user) {
+    var token = ++apiDashboardRequest;
+    importOldBrowserData().then(function () {
+      return Promise.all([
+        requestApi('/api/me/summary').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
+        requestApi('/api/me/saved').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
+        requestApi('/api/me/applications').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
+        requestApi('/api/me/profile-details').then(function (response) { if (!response.ok) throw new Error(); return response.json(); })
+      ]);
+    }).then(function (results) {
+      if (token !== apiDashboardRequest) return;
+      var summary = results[0];
+      var saved = results[1].saved || [];
+      var applications = results[2].applications || [];
+      var details = results[3].profile || {};
+      cc.savedOpportunityIds = saved.map(function (item) { return item.opportunity_id; });
+      var savedCount = document.getElementById('saved-count');
+      var applicationCount = document.getElementById('application-count');
+      var completion = document.getElementById('profile-completion');
+      var completionLabel = document.getElementById('profile-completion-label');
+      var progress = document.querySelector('.profile-progress span');
+      var welcome = document.querySelector('.dashboard-head h1');
+      var profileSummary = document.getElementById('profile-summary');
+      var recommendations = document.getElementById('dashboard-recommendations');
+      if (savedCount) savedCount.textContent = summary.saved;
+      if (applicationCount) applicationCount.textContent = summary.applications;
+      if (completion) completion.textContent = summary.profile_completion + '%';
+      if (completionLabel) completionLabel.textContent = summary.profile_completion + '% complete based on your saved profile details.';
+      if (progress) progress.style.width = summary.profile_completion + '%';
+      if (welcome) welcome.textContent = 'Welcome back, ' + (user.name || '');
+      if (profileSummary) profileSummary.textContent = details.headline || user.name || 'Complete your profile to improve recommendations.';
+      var recommendedCount = document.querySelector('.dashboard-grid .dashboard-stat:nth-child(4) strong');
+      if (recommendedCount) recommendedCount.textContent = summary.recommended_roles;
+      if (recommendations) {
+        recommendations.innerHTML = (summary.recommendations || []).map(function (record) {
+          return cardMarkup({
+            id: record.id, title: record.title, company: record.company || 'Employer',
+            initials: (record.company || 'E').split(' ').map(function (part) { return part[0]; }).join('').slice(0, 3),
+            location: record.location || 'Not specified', type: record.category === 'internship' ? 'Internship' : 'Full-time',
+            experience: 'See listing', category: record.category || 'Career opportunity', skills: [],
+            posted: 0, postedDate: '', salaryLabel: 'Not published', applicationUrl: record.application_url || '', verified: true
+          }, false);
+        }).join('') || '<p class="dashboard-empty-copy">No verified recommendations are available right now.</p>';
+      }
+      var profileForm = document.getElementById('profile-form');
+      if (profileForm && !profileForm.dataset.apiLoaded) {
+        var base = { name: user.name, email: user.email, phone: user.phone, location: user.location, address: user.address, location_accuracy: user.location_accuracy };
+        Object.keys(base).forEach(function (key) { if (profileForm.elements[key]) profileForm.elements[key].value = base[key] || ''; });
+        ['headline', 'education', 'target_role', 'resume_summary'].forEach(function (key) {
+          if (profileForm.elements[key]) profileForm.elements[key].value = details[key] || '';
+        });
+        if (profileForm.elements.skills) profileForm.elements.skills.value = Array.isArray(details.skills) ? details.skills.join(', ') : '';
+        profileForm.dataset.apiLoaded = 'true';
+      }
+      function fillSaved(containerId, records, category) {
+        var container = document.getElementById(containerId);
+        if (!container) return;
+        var filtered = records.filter(function (record) { return record.category === category; });
+        container.innerHTML = filtered.length ? filtered.map(function (record) {
+          var id = record.opportunity_id;
+          var link = 'job-details.html?' + (category === 'internship' ? 'type=internship&' : '') + 'role=' + encodeURIComponent(id);
+          return '<div class="history-row"><div><strong><a href="' + link + '">' + escapeHtml(record.title || 'Saved opportunity') + '</a></strong><small>' + escapeHtml(record.company || 'Listing unavailable') + ' · ' + escapeHtml(record.location || '') + '</small></div><button class="save-button is-saved" data-save-job="' + escapeHtml(id) + '" aria-label="Remove saved ' + escapeHtml(record.title || 'opportunity') + '" aria-pressed="true" type="button">♥</button></div>';
+        }).join('') : '<p class="dashboard-empty-copy">No saved ' + (category === 'internship' ? 'internships' : 'jobs') + ' yet.</p>';
+      }
+      fillSaved('saved-opportunities', saved, 'job');
+      fillSaved('saved-internships', saved, 'internship');
+      var history = document.getElementById('application-history');
+      if (history) history.innerHTML = applications.length ? applications.map(function (item) {
+        var label = { saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected' }[item.status] || item.status;
+        var statusClass = item.status === 'offer' ? ' accepted' : (item.status === 'rejected' ? ' rejected' : (item.status === 'interview' ? ' review' : ''));
+        var options = ['saved', 'applied', 'interview', 'offer', 'rejected'].map(function (value) {
+          return '<option value="' + value + '"' + (value === item.status ? ' selected' : '') + '>' + value.charAt(0).toUpperCase() + value.slice(1) + '</option>';
+        }).join('');
+        return '<div class="application-history-row"><div class="application-history-main"><strong>' + escapeHtml(item.title) + '</strong><small>' + escapeHtml(item.company) + ' · ' + escapeHtml(item.applied_at || item.updated_at || '') + '</small><p>' + escapeHtml(item.notes || '') + '</p></div><label class="application-status">Status <select data-application-id="' + item.id + '" class="status' + statusClass + '" aria-label="Application status for ' + escapeHtml(item.title) + '">' + options + '</select></label></div>';
+      }).join('') : '<div class="empty-state"><strong>No applications yet</strong><p>Applications you track will appear here.</p><a class="button button-secondary button-small" href="jobs.html">Explore jobs</a></div>';
+    }).catch(function () {
+      cc.showToast('Could not load your account data. Please refresh and try again.');
+    });
+  }
+
+  function renderDashboard() {
+    if (!document.getElementById('saved-count')) return;
+    if (cc.currentUser) {
+      renderServerDashboard(cc.currentUser);
+      return;
+    }
+    cc.getCurrentUser().then(function (user) {
+      if (user) renderServerDashboard(user);
+      else renderLocalDashboard();
+    });
+  }
+
+  var profileForm = document.getElementById('profile-form');
+  if (profileForm) profileForm.addEventListener('submit', function (event) {
+    if (!cc.currentUser) return;
+    event.preventDefault();
+    var skills = profileForm.elements.skills.value.split(',').map(function (item) { return item.trim(); }).filter(Boolean);
+    requestApi('/api/me/profile-details', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        headline: profileForm.elements.headline ? profileForm.elements.headline.value : '',
+        education: profileForm.elements.education ? profileForm.elements.education.value : '',
+        skills: skills,
+        target_role: profileForm.elements.target_role ? profileForm.elements.target_role.value : '',
+        resume_summary: profileForm.elements.resume_summary ? profileForm.elements.resume_summary.value : ''
+      })
+    }).then(function (response) {
+      if (!response.ok) throw new Error();
+      cc.showToast('Your profile details were saved to your account.');
+      renderDashboard();
+    }).catch(function () { cc.showToast('Could not save your profile details.'); });
+  });
+
+  document.addEventListener('change', function (event) {
+    var select = event.target.closest('[data-application-id]');
+    if (!select) return;
+    requestApi('/api/me/applications/' + encodeURIComponent(select.getAttribute('data-application-id')), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: select.value })
+    }).then(function (response) {
+      if (!response.ok) throw new Error();
+      cc.showToast('Application status updated.');
+    }).catch(function () { cc.showToast('Could not update application status.'); });
+  });
 }());

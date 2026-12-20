@@ -151,7 +151,7 @@ def query_chat_context(message, user_profile=None):
                 "lower(coalesce(location, '')) LIKE ?" for _ in preferred_location
             ) or "0"
             opportunities = conn.execute(
-                "SELECT title, company, location, work_mode, application_url "
+                "SELECT id, title, company, location, work_mode, application_url "
                 "FROM opportunities WHERE status='approved' AND verified=1 AND (" +
                 opportunity_match + ") ORDER BY CASE WHEN (" + location_order +
                 ") THEN 0 ELSE 1 END, CASE WHEN category=? THEN 0 ELSE 1 END LIMIT 3",
@@ -180,8 +180,8 @@ def query_chat_context(message, user_profile=None):
     context_lines = []
     for row in opportunities:
         context_lines.append(
-            "Opportunity: title=%s; company=%s; location=%s; work_mode=%s; application_url=%s" %
-            tuple(row[key] or "" for key in ("title", "company", "location", "work_mode", "application_url"))
+            "Opportunity: id=%s; title=%s; company=%s; location=%s; work_mode=%s; application_url=%s" %
+            tuple(row[key] or "" for key in ("id", "title", "company", "location", "work_mode", "application_url"))
         )
     for table, row in catalog_results:
         label = "Company" if table == "companies" else "Startup"
@@ -362,6 +362,10 @@ def init_db(seed_external_catalog=False, catalog_source_path=None):
             created_at TEXT NOT NULL
         );
         """)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
         user_columns = {
             row["name"]: row["name"]
             for row in conn.execute("PRAGMA table_info(users)").fetchall()
@@ -386,6 +390,53 @@ def init_db(seed_external_catalog=False, catalog_source_path=None):
                     "ALTER TABLE users ADD COLUMN %s %s"
                     % (column, column_type)
                 )
+        applied = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version=?", (1,)
+        ).fetchone()
+        if not applied:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS saved_opportunities (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    opportunity_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(user_id, opportunity_id)
+                );
+                CREATE TABLE IF NOT EXISTS applications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    opportunity_id TEXT,
+                    title TEXT NOT NULL,
+                    company TEXT NOT NULL,
+                    application_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'saved'
+                        CHECK(status IN ('saved', 'applied', 'interview', 'offer', 'rejected')),
+                    notes TEXT NOT NULL DEFAULT '',
+                    applied_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS user_profile_details (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    headline TEXT NOT NULL DEFAULT '',
+                    education TEXT NOT NULL DEFAULT '',
+                    skills TEXT NOT NULL DEFAULT '[]',
+                    target_role TEXT NOT NULL DEFAULT '',
+                    resume_summary TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS user_data_imports (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    imported_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS saved_opportunities_user_idx ON saved_opportunities(user_id);
+                CREATE INDEX IF NOT EXISTS saved_opportunities_opportunity_idx ON saved_opportunities(opportunity_id);
+                CREATE INDEX IF NOT EXISTS applications_user_idx ON applications(user_id);
+                CREATE INDEX IF NOT EXISTS applications_opportunity_idx ON applications(opportunity_id);
+            """)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (1, utc_timestamp()),
+            )
         cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
         conn.execute("DELETE FROM chat_conversations WHERE updated_at < ?", (cutoff,))
         conn.execute("DELETE FROM chat_feedback WHERE created_at < ?", (cutoff,))
@@ -814,6 +865,8 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             return self.chat_conversations()
         if path == "/api/admin/chat-stats":
             return self.chat_statistics()
+        if path == "/api/me/saved" or path == "/api/me/applications" or path == "/api/me/profile-details" or path == "/api/me/summary":
+            return self.me_get(path)
         if path == "/api/jobs":
             return self.api_opportunities("job", params)
         if path == "/api/internships":
@@ -968,6 +1021,7 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             if parsed_url.scheme.lower() != "https" or not parsed_url.netloc:
                 continue
             listings.append({
+                "opportunity_id": row["id"],
                 "title": row["title"] or "",
                 "company": row["company"] or "",
                 "location": row["location"] or "",
@@ -1280,6 +1334,357 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         ]
         return self.send_json(counts)
 
+    def require_user_data_user(self):
+        session, _ = self.request_session()
+        user = self.session_user(session)
+        if not user:
+            self.send_json({"error": "Sign-in required"}, 401)
+            return None
+        return user
+
+    def list_saved_opportunities(self, user_id):
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT s.opportunity_id, s.created_at, o.category, o.title, o.company, "
+                "o.location, o.work_mode, o.application_url, o.salary_label "
+                "FROM saved_opportunities s LEFT JOIN opportunities o "
+                "ON o.id=s.opportunity_id WHERE s.user_id=? ORDER BY s.created_at DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_opportunity_for_user(self, user_id, opportunity_id):
+        with db() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO saved_opportunities "
+                "(user_id, opportunity_id, created_at) VALUES (?, ?, ?)",
+                (user_id, opportunity_id, utc_timestamp()),
+            )
+        return self.send_json({"ok": True, "saved": True})
+
+    def get_user_applications(self, user_id):
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, opportunity_id, title, company, application_url, status, notes, "
+                "applied_at, updated_at FROM applications WHERE user_id=? ORDER BY updated_at DESC, id DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def validate_user_application(self, payload, partial=False):
+        fields = ("opportunity_id", "title", "company", "application_url", "status", "notes", "applied_at")
+        if not isinstance(payload, dict) or any(key not in fields for key in payload):
+            return None
+        required = ("title", "company") if not partial else ()
+        limits = {"opportunity_id": 128, "title": 200, "company": 200,
+                  "application_url": 2000, "notes": 5000, "applied_at": 40}
+        cleaned = {}
+        for key, value in payload.items():
+            if key == "status":
+                if value not in ("saved", "applied", "interview", "offer", "rejected"):
+                    return None
+                cleaned[key] = value
+                continue
+            if key == "opportunity_id":
+                if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > limits[key]):
+                    return None
+                cleaned[key] = value.strip() if isinstance(value, str) else None
+                continue
+            if not isinstance(value, str) or len(value) > limits[key]:
+                return None
+            value = value.strip()
+            if key in ("title", "company") and not value:
+                return None
+            if key in required and not value:
+                return None
+            if key == "application_url" and value:
+                try:
+                    parsed_url = urllib.parse.urlsplit(value)
+                except ValueError:
+                    return None
+                if parsed_url.scheme.lower() != "https" or not parsed_url.netloc:
+                    return None
+            if key == "applied_at" and value:
+                try:
+                    datetime.fromisoformat(value.replace("Z", "+00:00"))
+                except ValueError:
+                    return None
+            cleaned[key] = value
+        if not partial and any(not cleaned.get(key) for key in required):
+            return None
+        return cleaned
+
+    def get_user_profile_details(self, user_id):
+        with db() as conn:
+            row = conn.execute(
+                "SELECT headline, education, skills, target_role, resume_summary, updated_at "
+                "FROM user_profile_details WHERE user_id=?", (user_id,),
+            ).fetchone()
+        if not row:
+            return {"headline": "", "education": "", "skills": [], "target_role": "", "resume_summary": ""}
+        result = dict(row)
+        try:
+            result["skills"] = json.loads(result["skills"])
+        except (TypeError, json.JSONDecodeError):
+            result["skills"] = []
+        return result
+
+    def validate_profile_details(self, payload):
+        limits = {"headline": 200, "education": 1000, "target_role": 200, "resume_summary": 5000}
+        allowed = set(limits) | {"skills"}
+        if not isinstance(payload, dict) or not payload or any(key not in allowed for key in payload):
+            return None
+        cleaned = {}
+        for key, value in payload.items():
+            if key == "skills":
+                if not isinstance(value, list) or len(value) > 50:
+                    return None
+                if any(not isinstance(skill, str) or len(skill.strip()) > 80 for skill in value):
+                    return None
+                cleaned[key] = json.dumps(list(dict.fromkeys(skill.strip() for skill in value if skill.strip())))
+            else:
+                if not isinstance(value, str) or len(value) > limits[key]:
+                    return None
+                cleaned[key] = value.strip()
+        return cleaned
+
+    def user_data_summary(self, user):
+        user_id = user["id"]
+        with db() as conn:
+            saved_count = conn.execute(
+                "SELECT COUNT(*) FROM saved_opportunities WHERE user_id=?", (user_id,)
+            ).fetchone()[0]
+            status_rows = conn.execute(
+                "SELECT status, COUNT(*) AS count FROM applications WHERE user_id=? GROUP BY status",
+                (user_id,),
+            ).fetchall()
+            recommendation_rows = conn.execute(
+                "SELECT id, category, title, company, location, work_mode, application_url "
+                "FROM opportunities WHERE verified=1 AND status='approved' "
+                "ORDER BY posting_date DESC LIMIT 3"
+            ).fetchall()
+        statuses = {name: 0 for name in ("saved", "applied", "interview", "offer", "rejected")}
+        statuses.update({row["status"]: row["count"] for row in status_rows})
+        details = self.get_user_profile_details(user_id)
+        profile_values = [user[field] for field in ("name", "email", "phone", "location", "address")]
+        profile_values.extend(details[field] for field in ("headline", "education", "target_role", "resume_summary"))
+        profile_values.append(details["skills"])
+        completed = sum(bool(value) for value in profile_values)
+        return {
+            "saved": saved_count,
+            "applications": sum(statuses.values()),
+            "applications_by_status": statuses,
+            "profile_completion": round(completed * 100 / len(profile_values)),
+            "recommended_roles": len(recommendation_rows),
+            "recommendations": [dict(row) for row in recommendation_rows],
+        }
+
+    def import_local_user_data(self, user, payload):
+        if set(payload) - {"saved_ids", "applications", "profile_details"}:
+            return self.send_json({"error": "Import contains unsupported fields"}, 400)
+        try:
+            if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 1_000_000:
+                return self.send_json({"error": "Import data must be 1 MB or smaller"}, 413)
+        except (TypeError, ValueError):
+            return self.send_json({"error": "Invalid import data"}, 400)
+        saved_ids = payload.get("saved_ids", [])
+        old_applications = payload.get("applications", [])
+        profile_details = payload.get("profile_details", {})
+        if (not isinstance(saved_ids, list) or len(saved_ids) > 100 or
+                not isinstance(old_applications, list) or len(old_applications) > 100 or
+                not isinstance(profile_details, dict)):
+            return self.send_json({"error": "Import may contain up to 100 saved opportunities and applications"}, 400)
+        if any(not isinstance(item, str) or not item.strip() or len(item) > 128 for item in saved_ids):
+            return self.send_json({"error": "Invalid saved opportunity id"}, 400)
+        normalized_apps = []
+        legacy_statuses = {
+            "submitted": "applied", "under review": "interview", "shortlisted": "interview",
+            "accepted": "offer", "rejected": "rejected", "saved": "saved",
+        }
+        for item in old_applications:
+            if not isinstance(item, dict):
+                return self.send_json({"error": "Invalid imported application"}, 400)
+            app = {
+                "title": item.get("title", item.get("role", "")),
+                "company": item.get("company", "CareerConnect"),
+                "application_url": item.get("application_url", ""),
+                "status": legacy_statuses.get(str(item.get("status", "saved")).lower(), "saved"),
+                "notes": item.get("notes", ""),
+                "opportunity_id": item.get("opportunity_id"),
+            }
+            validated = self.validate_user_application(app)
+            if validated is None:
+                return self.send_json({"error": "An imported application has invalid fields"}, 400)
+            normalized_apps.append(validated)
+        unique_apps = {}
+        for app in normalized_apps:
+            key = tuple(app.get(field, "") for field in (
+                "opportunity_id", "title", "company", "application_url", "status", "notes", "applied_at"
+            ))
+            unique_apps.setdefault(key, app)
+        normalized_apps = list(unique_apps.values())
+        normalized_profile = self.validate_profile_details(profile_details) if profile_details else {}
+        if normalized_profile is None:
+            return self.send_json({"error": "Imported profile fields are invalid or too long"}, 400)
+        normalized_saved_ids = list(dict.fromkeys(item.strip() for item in saved_ids))
+        user_id = user["id"]
+        now = utc_timestamp()
+        with db() as conn:
+            imported_marker = conn.execute(
+                "INSERT OR IGNORE INTO user_data_imports (user_id, imported_at) VALUES (?, ?)",
+                (user_id, now),
+            )
+            if imported_marker.rowcount == 0:
+                return self.send_json({"ok": True, "already_imported": True, "saved": 0, "applications": 0})
+            conn.executemany(
+                "INSERT OR IGNORE INTO saved_opportunities (user_id, opportunity_id, created_at) VALUES (?, ?, ?)",
+                [(user_id, item, now) for item in normalized_saved_ids],
+            )
+            conn.executemany(
+                "INSERT INTO applications (user_id, opportunity_id, title, company, application_url, status, notes, applied_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(user_id, app.get("opportunity_id"), app["title"], app["company"],
+                  app.get("application_url", ""), app.get("status", "saved"), app.get("notes", ""),
+                  app.get("applied_at"), now) for app in normalized_apps],
+            )
+            if normalized_profile:
+                existing = conn.execute(
+                    "SELECT headline, education, skills, target_role, resume_summary "
+                    "FROM user_profile_details WHERE user_id=?", (user_id,),
+                ).fetchone()
+                current = dict(existing) if existing else {
+                    "headline": "", "education": "", "skills": "[]", "target_role": "", "resume_summary": ""
+                }
+                current.update(normalized_profile)
+                conn.execute(
+                    "INSERT INTO user_profile_details "
+                    "(user_id, headline, education, skills, target_role, resume_summary, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+                    "headline=excluded.headline, education=excluded.education, skills=excluded.skills, "
+                    "target_role=excluded.target_role, resume_summary=excluded.resume_summary, updated_at=excluded.updated_at",
+                    (user_id, current["headline"], current["education"], current["skills"],
+                     current["target_role"], current["resume_summary"], now),
+                )
+        return self.send_json({"ok": True, "already_imported": False,
+                               "saved": len(normalized_saved_ids), "applications": len(normalized_apps)})
+
+    def me_get(self, path):
+        user = self.require_user_data_user()
+        if not user:
+            return
+        if path == "/api/me/saved":
+            return self.send_json({"saved": self.list_saved_opportunities(user["id"])})
+        if path == "/api/me/applications":
+            return self.send_json({"applications": self.get_user_applications(user["id"])})
+        if path == "/api/me/profile-details":
+            return self.send_json({"profile": self.get_user_profile_details(user["id"])})
+        if path == "/api/me/summary":
+            return self.send_json(self.user_data_summary(user))
+        return self.send_json({"error": "Not found"}, 404)
+
+    def me_post(self, path, payload):
+        user = self.require_user_data_user()
+        if not user:
+            return
+        if path == "/api/me/saved":
+            opportunity_id = payload.get("opportunity_id")
+            if set(payload) != {"opportunity_id"} or not isinstance(opportunity_id, str) or not opportunity_id.strip() or len(opportunity_id) > 128:
+                return self.send_json({"error": "A valid opportunity_id is required"}, 400)
+            return self.save_opportunity_for_user(user["id"], opportunity_id.strip())
+        if path == "/api/me/applications":
+            app = self.validate_user_application(payload)
+            if app is None:
+                return self.send_json({"error": "Application fields are invalid or too long"}, 400)
+            now = utc_timestamp()
+            applied_at = app.get("applied_at") or (now if app.get("status") in ("applied", "interview", "offer", "rejected") else None)
+            with db() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO applications (user_id, opportunity_id, title, company, application_url, status, notes, applied_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (user["id"], app.get("opportunity_id"), app["title"], app["company"],
+                     app.get("application_url", ""), app.get("status", "saved"), app.get("notes", ""), applied_at, now),
+                )
+            return self.send_json({"ok": True, "id": cursor.lastrowid}, 201)
+        if path == "/api/me/import-local":
+            return self.import_local_user_data(user, payload)
+        return self.send_json({"error": "Not found"}, 404)
+
+    def me_put(self, path, payload):
+        user = self.require_user_data_user()
+        if not user:
+            return
+        if path == "/api/me/profile-details":
+            details = self.validate_profile_details(payload)
+            if details is None:
+                return self.send_json({"error": "Profile fields are invalid or too long"}, 400)
+            with db() as conn:
+                old = conn.execute(
+                    "SELECT headline, education, skills, target_role, resume_summary "
+                    "FROM user_profile_details WHERE user_id=?", (user["id"],),
+                ).fetchone()
+                current = dict(old) if old else {
+                    "headline": "", "education": "", "skills": "[]", "target_role": "", "resume_summary": ""
+                }
+                current.update(details)
+                conn.execute(
+                    "INSERT INTO user_profile_details "
+                    "(user_id, headline, education, skills, target_role, resume_summary, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+                    "headline=excluded.headline, education=excluded.education, skills=excluded.skills, "
+                    "target_role=excluded.target_role, resume_summary=excluded.resume_summary, updated_at=excluded.updated_at",
+                    (user["id"], current["headline"], current["education"], current["skills"],
+                     current["target_role"], current["resume_summary"], utc_timestamp()),
+                )
+            return self.send_json({"ok": True, "profile": self.get_user_profile_details(user["id"])})
+        prefix = "/api/me/applications/"
+        if path.startswith(prefix):
+            try:
+                application_id = int(path[len(prefix):])
+            except ValueError:
+                return self.send_json({"error": "Invalid application id"}, 400)
+            app = self.validate_user_application(payload, partial=True)
+            if app is None or not app:
+                return self.send_json({"error": "Application fields are invalid or too long"}, 400)
+            if "status" in app and app["status"] in ("applied", "interview", "offer", "rejected") and not app.get("applied_at"):
+                app["applied_at"] = utc_timestamp()
+            app["updated_at"] = utc_timestamp()
+            assignments = ", ".join(key + "=?" for key in app)
+            with db() as conn:
+                result = conn.execute(
+                    "UPDATE applications SET " + assignments + " WHERE id=? AND user_id=?",
+                    list(app.values()) + [application_id, user["id"]],
+                )
+            if result.rowcount == 0:
+                return self.send_json({"error": "Application not found"}, 404)
+            return self.send_json({"ok": True})
+        return self.send_json({"error": "Not found"}, 404)
+
+    def me_delete(self, path):
+        user = self.require_user_data_user()
+        if not user:
+            return
+        if path.startswith("/api/me/saved/"):
+            opportunity_id = urllib.parse.unquote(path[len("/api/me/saved/"):])
+            if not opportunity_id or len(opportunity_id) > 128:
+                return self.send_json({"error": "Invalid opportunity id"}, 400)
+            table, column, value = "saved_opportunities", "opportunity_id", opportunity_id
+        elif path.startswith("/api/me/applications/"):
+            try:
+                value = int(path[len("/api/me/applications/"):])
+            except ValueError:
+                return self.send_json({"error": "Invalid application id"}, 400)
+            table, column = "applications", "id"
+        else:
+            return self.send_json({"error": "Not found"}, 404)
+        with db() as conn:
+            result = conn.execute(
+                "DELETE FROM " + table + " WHERE " + column + "=? AND user_id=?",
+                (value, user["id"]),
+            )
+        if result.rowcount == 0:
+            return self.send_json({"error": "Not found"}, 404)
+        return self.send_json({"ok": True})
+
     def register_password_user(self, payload):
         name = payload.get("name")
         email = payload.get("email")
@@ -1556,7 +1961,7 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
         if origin and origin.rstrip("/") in ALLOWED_ORIGINS:
             self.send_response(204)
             self.add_cors_headers()
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Content-Length", "0")
         else:
@@ -1608,6 +2013,13 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             if payload is None:
                 return
             return self.record_chat_feedback(payload)
+        if parsed.path in ("/api/me/saved", "/api/me/applications", "/api/me/import-local"):
+            if not self.require_user_data_user():
+                return
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.me_post(parsed.path, payload)
         if parsed.path == "/api/auth/register":
             payload = self.read_json()
             if payload is None:
@@ -1732,6 +2144,13 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
 
     def do_PUT(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/me/profile-details" or parsed.path.startswith("/api/me/applications/"):
+            if not self.require_user_data_user():
+                return
+            payload = self.read_json()
+            if payload is None:
+                return
+            return self.me_put(parsed.path, payload)
         if parsed.path.startswith("/api/admin/opportunities/"):
             if not authorized(self.headers):
                 return self.send_json({"error": "Admin authorization required"}, 401)
@@ -1760,6 +2179,12 @@ class CareerConnectHandler(SimpleHTTPRequestHandler):
             if result.rowcount == 0:
                 return self.send_json({"error": "Opportunity not found"}, 404)
             return self.send_json({"ok": True})
+        return self.send_json({"error": "Not found"}, 404)
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/api/me/saved/") or parsed.path.startswith("/api/me/applications/"):
+            return self.me_delete(parsed.path)
         return self.send_json({"error": "Not found"}, 404)
 
 

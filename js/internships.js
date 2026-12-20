@@ -4,7 +4,7 @@
   if (!cc) return;
   var internships = [];
   cc.internships = internships;
-  fetch('/api/internships')
+  fetch(cc.apiUrl('/api/internships'))
     .then(function (response) { if (!response.ok) throw new Error('Could not load internships'); return response.json(); })
     .then(function (payload) {
       var records = Array.isArray(payload) ? payload : payload && payload.items;
@@ -57,6 +57,7 @@
     return '<span class="company-logo company-logo-brand"><img src="' + path + '" alt="' + escapeHtml(company) + ' logo" width="48" height="40"></span>';
   }
   function getSaved() {
+    if (Array.isArray(cc.savedOpportunityIds)) return cc.savedOpportunityIds;
     var saved = cc.getStored('cc-saved-internships', []);
     return Array.isArray(saved) ? saved : [];
   }
@@ -83,18 +84,20 @@
   document.addEventListener('click', function (event) {
     var button = event.target.closest('[data-save-internship]');
     if (!button) return;
+    event.preventDefault();
     var id = button.getAttribute('data-save-internship');
-    var saved = getSaved();
-    if (saved.indexOf(id) !== -1) saved = saved.filter(function (item) { return item !== id; });
-    else saved.push(id);
-    if (cc.setStored('cc-saved-internships', saved)) {
-      cc.showToast(saved.indexOf(id) !== -1 ? 'Internship saved to your demo dashboard.' : 'Internship removed from saved items.');
+    cc.toggleSavedOpportunity(id).then(function (saved) {
+      if (saved === false) return;
+      cc.showToast(saved ? 'Internship saved to your account.' : 'Internship removed from saved items.');
       if (results) draw();
       else renderFeatured();
       if (typeof cc.renderDashboard === 'function') cc.renderDashboard();
-    }
+    }).catch(function () { cc.showToast('Could not update saved opportunities. Please try again.'); });
   });
-  if (!results) return;
+  if (!results) {
+    cc.loadSavedOpportunities().then(renderFeatured).catch(function () {});
+    return;
+  }
   var controls = {
     location: document.getElementById('internship-location'),
     company: document.getElementById('internship-company'),
@@ -144,4 +147,9 @@
   results.addEventListener('click', function (event) { if (event.target.closest('#empty-clear-internships')) clear(); });
   window.addEventListener('storage', draw);
   draw();
+  cc.loadSavedOpportunities().then(function () {
+    renderFeatured();
+    draw();
+    if (typeof cc.renderDashboard === 'function') cc.renderDashboard();
+  }).catch(function () {});
 }());

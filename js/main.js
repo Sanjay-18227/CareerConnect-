@@ -68,6 +68,59 @@
     apiUrl: function (path) {
       return (window.CareerConnect.apiBase || '') + path;
     },
+    getCurrentUser: function (refresh) {
+      if (!refresh && this.currentUserPromise) return this.currentUserPromise;
+      this.currentUserPromise = fetch(this.apiUrl('/api/auth/me'), { credentials: 'include' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (result) {
+          window.CareerConnect.currentUser = result && result.user ? result.user : null;
+          return window.CareerConnect.currentUser;
+        })
+        .catch(function () {
+          window.CareerConnect.currentUser = null;
+          return null;
+        });
+      return this.currentUserPromise;
+    },
+    loadSavedOpportunities: function () {
+      var api = this;
+      return this.getCurrentUser().then(function (user) {
+        if (!user) {
+          api.savedOpportunityIds = null;
+          return [];
+        }
+        return fetch(api.apiUrl('/api/me/saved'), { credentials: 'include' })
+          .then(function (response) {
+            if (response.status === 401) { window.location.href = 'login.html'; throw new Error('Sign-in required'); }
+            if (!response.ok) throw new Error('Could not load saved opportunities');
+            return response.json();
+          })
+          .then(function (result) {
+            api.savedOpportunityIds = (result.saved || []).map(function (item) { return item.opportunity_id; });
+            return api.savedOpportunityIds;
+          });
+      });
+    },
+    toggleSavedOpportunity: function (opportunityId) {
+      var api = this;
+      return this.getCurrentUser().then(function (user) {
+        if (!user) {
+          window.location.href = 'login.html';
+          return false;
+        }
+        return api.loadSavedOpportunities().then(function (savedIds) {
+          var isSaved = savedIds.indexOf(opportunityId) !== -1;
+          var options = isSaved
+            ? { method: 'DELETE', credentials: 'include' }
+            : { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opportunity_id: opportunityId }) };
+          var endpoint = api.apiUrl('/api/me/saved') + (isSaved ? '/' + encodeURIComponent(opportunityId) : '');
+          return fetch(endpoint, options).then(function (response) {
+            if (!response.ok) throw new Error('Could not update saved opportunities');
+            return api.loadSavedOpportunities();
+          }).then(function () { return !isSaved; });
+        });
+      });
+    },
     companyLogoPath: function (name) {
       var logos = {
         Google: 'google.svg',

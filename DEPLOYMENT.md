@@ -53,6 +53,23 @@ older than 90 days are purged at startup, and the admin-only
 `GET /api/admin/chat-stats` endpoint returns aggregate counts and common message
 keywords without user identifiers or message contents.
 
+Signed-in dashboard data is served by `/api/me/saved`, `/api/me/applications`,
+`/api/me/profile-details`, and `/api/me/summary`. User rows are tied to the
+authenticated session and cascade when an account is removed. Legacy browser
+saved items and applications are imported once on the signed-in dashboard.
+
+Back up the persistent Railway database regularly. From a Railway service shell
+with `/data` mounted, create a consistent snapshot with:
+
+```sh
+sqlite3 /data/careerconnect.db ".backup '/data/careerconnect-backup-$(date +%Y%m%d-%H%M%S).db'"
+```
+
+Copy that snapshot off the volume. For local databases, run
+`python scripts/backup_db.py`; it writes a timestamped copy under `backups/`.
+See [docs/DATABASE.md](docs/DATABASE.md) for the schema, migration process, and
+backup notes.
+
 Railway supplies `PORT`. The included `Procfile` binds the server on all
 interfaces; set `HOST=0.0.0.0` as a Railway variable as well. On the first
 start with an empty volume, the app copies only the
