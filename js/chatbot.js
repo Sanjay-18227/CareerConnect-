@@ -63,6 +63,12 @@
                     </div>
 
                     <button
+                        class="chatbot-clear"
+                        id="chatbot-clear"
+                        type="button"
+                        aria-label="Clear chat history">Clear chat</button>
+
+                    <button
                         class="chatbot-close"
                         id="chatbot-close"
                         type="button"
@@ -82,6 +88,7 @@
                     <button type="button" data-question="Find jobs">Find jobs</button>
                     <button type="button" data-question="Find internships">Find internships</button>
                     <button type="button" data-question="Account help">Account help</button>
+                    <button type="button" data-question="Help me improve my resume and identify skills gaps for my target role.">Resume tips</button>
                 </div>
 
                 <form class="chatbot-input-area" id="chatbot-form">
@@ -104,13 +111,79 @@
         const launcher = root.querySelector("#chatbot-launcher");
         const chatWindow = root.querySelector("#chatbot-window");
         const closeButton = root.querySelector("#chatbot-close");
+        const clearButton = root.querySelector("#chatbot-clear");
         const messages = root.querySelector("#chatbot-messages");
         const form = root.querySelector("#chatbot-form");
         const input = root.querySelector("#chatbot-input");
         const quickActions = root.querySelector("#chatbot-quick-actions");
         const sendButton = form.querySelector("button[type=\"submit\"]");
         const conversation = [];
+        const storageKey = "careerconnect-chat-history";
         let isSending = false;
+        let isRestoring = true;
+
+        function persistConversation() {
+            try {
+                window.sessionStorage.setItem(storageKey, JSON.stringify(conversation));
+            } catch (error) {
+                // Storage may be disabled or full; chat still works for this page.
+            }
+        }
+
+        function addWelcomeMessage() {
+            addMessage(
+                "Hi! Welcome to CareerConnect. I'm your career guide. Ask me about jobs, internships, companies or your account.",
+                "bot"
+            );
+        }
+
+        async function restoreConversation() {
+            input.disabled = true;
+            sendButton.disabled = true;
+            clearButton.disabled = true;
+            try {
+                let saved;
+                try {
+                    saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "[]");
+                } catch (error) {
+                    saved = [];
+                }
+                if (!Array.isArray(saved)) saved = [];
+                const validMessages = saved.slice(-18).filter((message) =>
+                    message && ["user", "assistant"].includes(message.role) &&
+                    typeof message.content === "string" && message.content.length <= 2000
+                );
+                if (!validMessages.length) {
+                    addWelcomeMessage();
+                    return;
+                }
+
+                conversation.push(...validMessages);
+                for (const message of validMessages) {
+                    const bubble = addMessage(message.content, message.role);
+                    if (message.role === "assistant") {
+                        await renderAssistantMessage(bubble, message.content);
+                    }
+                }
+            } finally {
+                isRestoring = false;
+                input.disabled = false;
+                sendButton.disabled = false;
+                clearButton.disabled = false;
+            }
+        }
+
+        function clearConversation() {
+            if (isSending || isRestoring) return;
+            conversation.length = 0;
+            try {
+                window.sessionStorage.removeItem(storageKey);
+            } catch (error) {
+                // Ignore unavailable browser storage.
+            }
+            messages.replaceChildren();
+            addWelcomeMessage();
+        }
 
         function openChat() {
             chatWindow.classList.add("active");
@@ -200,28 +273,73 @@
             return content;
         }
 
+        function addListingCards(messageElement, listings) {
+            if (!Array.isArray(listings)) return;
+            const cards = document.createElement("div");
+            cards.className = "chatbot-listings";
+
+            listings.slice(0, 3).forEach((listing) => {
+                if (!listing || typeof listing !== "object") return;
+                let applicationUrl;
+                try {
+                    applicationUrl = new URL(listing.application_url);
+                } catch (error) {
+                    return;
+                }
+                if (applicationUrl.protocol !== "https:") return;
+
+                const card = document.createElement("article");
+                card.className = "chatbot-listing-card";
+                const title = document.createElement("strong");
+                title.className = "chatbot-listing-title";
+                title.textContent = typeof listing.title === "string" ? listing.title : "Opportunity";
+                card.appendChild(title);
+
+                const details = document.createElement("p");
+                details.className = "chatbot-listing-details";
+                details.textContent = [listing.company, listing.location]
+                    .filter((value) => typeof value === "string" && value.trim())
+                    .join(" · ");
+                card.appendChild(details);
+
+                const applyLink = document.createElement("a");
+                applyLink.className = "chatbot-listing-apply";
+                applyLink.href = applicationUrl.href;
+                applyLink.textContent = "Apply";
+                applyLink.target = "_blank";
+                applyLink.rel = "noopener noreferrer";
+                card.appendChild(applyLink);
+                cards.appendChild(card);
+            });
+
+            if (cards.childElementCount) messageElement.appendChild(cards);
+        }
+
         function getNavigationLink(message) {
             const text = message.toLowerCase();
-            if (text.includes("internship")) {
+            if (/\binternships?\b/.test(text)) {
                 return { label: "Browse internships", url: "internships.html" };
             }
-            if (["job", "career", "vacancy", "opening", "application", "apply"].some((term) => text.includes(term))) {
+            if (/\b(jobs?|vacancies|job openings|job listings|open roles)\b/.test(text)) {
                 return { label: "Browse jobs", url: "jobs.html" };
             }
-            if (text.includes("startup")) {
+            if (/\bstartups?\b/.test(text)) {
                 return { label: "Explore startups", url: "startups.html" };
             }
-            if (["company", "companies", "employer", "recruiter"].some((term) => text.includes(term))) {
+            if (/\b(companies|company profiles?)\b/.test(text)) {
                 return { label: "Explore companies", url: "companies.html" };
             }
-            if (["register", "sign up", "create account"].some((term) => text.includes(term))) {
+            if (/\b(register|sign up|create an? account)\b/.test(text)) {
                 return { label: "Create an account", url: "register.html" };
             }
-            if (["login", "log in", "sign in"].some((term) => text.includes(term))) {
+            if (/\b(log ?in|sign in)\b/.test(text)) {
                 return { label: "Login", url: "login.html" };
             }
-            if (["profile", "account", "date of birth", "location", "address"].some((term) => text.includes(term))) {
+            if (/\b(dashboard|profile|account settings|account help)\b/.test(text)) {
                 return { label: "Open dashboard", url: "dashboard.html" };
+            }
+            if (/\b(application form|submit an application|apply for (?:this )?(?:job|internship))\b/.test(text)) {
+                return { label: "Open application form", url: "apply.html" };
             }
             return null;
         }
@@ -229,12 +347,13 @@
         async function sendMessage(message) {
             const cleanedMessage = message.trim();
 
-            if (!cleanedMessage || isSending) return;
+            if (!cleanedMessage || isSending || isRestoring) return;
 
             addMessage(cleanedMessage, "user");
             input.value = "";
             conversation.push({ role: "user", content: cleanedMessage });
             while (conversation.length > 18) conversation.shift();
+            persistConversation();
             const pendingMessage = addMessage("Thinking…", "bot");
             const pendingText = pendingMessage.querySelector("p");
             isSending = true;
@@ -254,9 +373,12 @@
                 }
 
                 await renderAssistantMessage(pendingMessage, result.reply);
+                addListingCards(pendingMessage, result.listings);
                 conversation.push({ role: "assistant", content: result.reply });
+                while (conversation.length > 18) conversation.shift();
+                persistConversation();
                 const navigationLink = getNavigationLink(cleanedMessage) || getNavigationLink(result.reply);
-                if (navigationLink) {
+                if (navigationLink && !pendingMessage.querySelector("a")) {
                     const linkElement = document.createElement("a");
                     linkElement.className = "chatbot-link";
                     linkElement.href = navigationLink.url;
@@ -275,6 +397,7 @@
 
         launcher.addEventListener("click", openChat);
         closeButton.addEventListener("click", closeChat);
+        clearButton.addEventListener("click", clearConversation);
 
         form.addEventListener("submit", (event) => {
             event.preventDefault();
@@ -298,10 +421,7 @@
             }
         });
 
-        addMessage(
-            "Hi! Welcome to CareerConnect. I'm your career guide. Ask me about jobs, internships, companies or your account.",
-            "bot"
-        );
+        restoreConversation();
     }
 
     if (document.readyState === "loading") {

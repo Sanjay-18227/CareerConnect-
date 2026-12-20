@@ -35,6 +35,18 @@ GOOGLE_CLIENT_ID=your Google OAuth client ID
 GOOGLE_CLIENT_SECRET=your Google OAuth client secret
 ```
 
+### Chatbot
+
+Set `GROQ_API_KEY` as a Railway service variable. The optional
+`GROQ_MODEL` variable defaults to `openai/gpt-oss-20b`, and
+`CHAT_RATE_LIMIT_PER_MINUTE` defaults to 20 requests per client. Keep the Groq
+key on the Python backend; do not add it to frontend files or GitHub Pages
+repository variables.
+
+GitHub Pages serves only the static chatbot interface. Set the Pages repository
+variable `CAREERCONNECT_API_BASE` to the public Railway URL so the browser sends
+chat requests to the backend `/api/chat` endpoint.
+
 Railway supplies `PORT`. The included `Procfile` binds the server on all
 interfaces; set `HOST=0.0.0.0` as a Railway variable as well. On the first
 start with an empty volume, the app copies only the
