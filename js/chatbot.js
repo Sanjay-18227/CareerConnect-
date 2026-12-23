@@ -53,7 +53,6 @@
 
                 <header class="chatbot-header">
                     <div class="chatbot-brand">
-                        <div class="chatbot-avatar"></div>
                         <div>
                             <div class="chatbot-title">CareerConnect Assistant</div>
                             <div class="chatbot-status"><span class="chatbot-online-dot" aria-hidden="true"></span>Online · Career Guide</div>
@@ -69,6 +68,17 @@
 
                 <nav class="chatbot-history" id="chatbot-history" aria-label="Saved conversations" hidden></nav>
 
+                <section class="chatbot-welcome" id="chatbot-welcome" aria-label="Chat starter prompts">
+                    <div class="chatbot-welcome-copy"><span>Career guidance, made personal</span><h2>Hello<span id="chatbot-first-name"> there</span>!</h2><p>What would you like to work on today?</p></div>
+                    <div class="chatbot-welcome-grid">
+                        <button type="button" data-question="Find jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18M10 12v2h4v-2"/></svg><span>Find jobs</span></button>
+                        <button type="button" data-question="Find internships"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/><path d="M8 7h8M8 11h6"/></svg><span>Find internships</span></button>
+                        <button type="button" data-question="Help me improve my resume and identify skills gaps for my target role."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span>Resume tips</span></button>
+                        <button type="button" data-mode="interview_prep" data-question="Start interview prep for my target role."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9v5a2 2 0 0 0 2 2h2v-7H5a7 7 0 0 1 14 0h-2v7h2a2 2 0 0 0 2-2v-5a9 9 0 0 0-9-9Z"/><path d="M9 20h4"/></svg><span>Interview prep</span></button>
+                    </div>
+                    <button class="chatbot-account-help" type="button" data-question="I need help with my CareerConnect account.">Account help</button>
+                </section>
+
                 <div
                     class="chatbot-messages"
                     id="chatbot-messages"
@@ -76,25 +86,19 @@
                     aria-relevant="additions text">
                 </div>
 
-                <div class="chatbot-quick-actions" id="chatbot-quick-actions">
-                    <button type="button" data-question="Find jobs">Browse jobs</button>
-                    <button type="button" data-question="Find internships">Internships</button>
-                    <button type="button" data-question="Help me improve my resume and identify skills gaps for my target role.">Resume tips</button>
-                    <button type="button" data-question="I need help with my CareerConnect account.">Account help</button>
-                </div>
+                <button class="chatbot-scroll-latest" id="chatbot-scroll-latest" type="button" hidden>Scroll to latest</button>
 
                 <form class="chatbot-input-area" id="chatbot-form">
-                    <input
-                        type="text"
-                        id="chatbot-input"
-                        placeholder="Ask me something..."
-                        maxlength="500"
-                        autocomplete="off"
-                        aria-label="Type your message"
-                        required>
-                    <span class="chatbot-char-count" id="chatbot-char-count" aria-live="off">0/500</span>
-                    <button class="chatbot-send" type="submit" aria-label="Send message"><span aria-hidden="true">↑</span></button>
-                    <button class="chatbot-stop" id="chatbot-stop" type="button" hidden>Stop</button>
+                    <div class="chatbot-input-wrap">
+                        <textarea
+                            id="chatbot-input"
+                            placeholder="Ask me something..."
+                            maxlength="500"
+                            rows="1"
+                            aria-label="Type your message"></textarea>
+                    </div>
+                    <span class="chatbot-char-count" id="chatbot-char-count" aria-live="off" hidden>0/500</span>
+                    <button class="chatbot-send" id="chatbot-send" type="submit" aria-label="Send message" title="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
                 </form>
             </section>
         `;
@@ -102,7 +106,6 @@
         document.body.appendChild(root);
 
         const launcher = root.querySelector("#chatbot-launcher");
-        const avatar = root.querySelector(".chatbot-avatar");
         const chatWindow = root.querySelector("#chatbot-window");
         const closeButton = root.querySelector("#chatbot-close");
         const newChatButton = root.querySelector("#chatbot-new-chat");
@@ -111,10 +114,11 @@
         const messages = root.querySelector("#chatbot-messages");
         const form = root.querySelector("#chatbot-form");
         const input = root.querySelector("#chatbot-input");
-        const quickActions = root.querySelector("#chatbot-quick-actions");
+        const quickActions = root.querySelector("#chatbot-welcome");
+        const firstName = root.querySelector("#chatbot-first-name");
+        const scrollLatest = root.querySelector("#chatbot-scroll-latest");
         const charCount = root.querySelector("#chatbot-char-count");
-        const stopButton = root.querySelector("#chatbot-stop");
-        const sendButton = form.querySelector("button[type=\"submit\"]");
+        const sendButton = root.querySelector("#chatbot-send");
         const conversation = [];
         const storageKey = "careerconnect-chat-history";
         let isSending = false;
@@ -122,6 +126,9 @@
         let activeController = null;
         let currentConversationId = null;
         let signedInHistory = false;
+        let chatMode = "normal";
+        let deadlineNoticeLoaded = false;
+        let shouldFollowMessages = true;
 
         function createEyeIcon(className) {
             const namespace = "http://www.w3.org/2000/svg";
@@ -131,28 +138,32 @@
             svg.setAttribute("aria-hidden", "true");
             svg.setAttribute("focusable", "false");
 
-            const pupils = [];
+            const eyes = [];
             [30, 70].forEach((centerX) => {
-                const eye = document.createElementNS(namespace, "g");
-                eye.setAttribute("class", "chatbot-eye-unit");
+                const track = document.createElementNS(namespace, "g");
+                track.setAttribute("class", "chatbot-eye-track");
+
+                const unit = document.createElementNS(namespace, "g");
+                unit.setAttribute("class", "chatbot-eye-unit");
 
                 const oval = document.createElementNS(namespace, "ellipse");
                 oval.setAttribute("class", "chatbot-eye-oval");
                 oval.setAttribute("cx", String(centerX));
                 oval.setAttribute("cy", "30");
-                oval.setAttribute("rx", "14");
-                oval.setAttribute("ry", "18");
-                eye.appendChild(oval);
-                pupils.push({ element: oval, centerX: centerX });
-                svg.appendChild(eye);
+                oval.setAttribute("rx", "16");
+                oval.setAttribute("ry", "20");
+                oval.setAttribute("fill", "#fff");
+
+                unit.appendChild(oval);
+                track.appendChild(unit);
+                svg.appendChild(track);
+                eyes.push({ element: track, centerX: centerX, x: 0, y: 0, targetX: 0, targetY: 0 });
             });
-            return { svg: svg, pupils: pupils };
+            return { svg: svg, eyes: eyes };
         }
 
         const launcherEyes = createEyeIcon("chatbot-eye-icon chatbot-launcher-eyes");
-        const avatarEyes = createEyeIcon("chatbot-eye-icon chatbot-avatar-eyes");
         launcher.appendChild(launcherEyes.svg);
-        avatar.appendChild(avatarEyes.svg);
 
         const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
         const touchDevice = window.matchMedia("(hover: none), (pointer: coarse)").matches;
@@ -163,10 +174,6 @@
         let lastPointerMove = performance.now();
         let pointerX = window.innerWidth / 2;
         let pointerY = window.innerHeight / 2;
-        let targetX = 0;
-        let targetY = 0;
-        let pupilX = 0;
-        let pupilY = 0;
         let eyesThinking = false;
         let animationRunning = false;
         let destroyed = false;
@@ -177,29 +184,27 @@
 
         function setEyesHappy(happy) {
             launcherEyes.svg.classList.toggle("is-happy", happy);
-            avatarEyes.svg.classList.toggle("is-happy", happy);
         }
 
         function setEyesThinking(thinking) {
             eyesThinking = thinking;
             if (!thinking) {
-                targetX = 0;
-                targetY = 0;
+                launcherEyes.eyes.forEach((eye) => {
+                    eye.targetX = 0;
+                    eye.targetY = 0;
+                });
             }
             launcherEyes.svg.classList.toggle("is-thinking", thinking);
-            avatarEyes.svg.classList.toggle("is-thinking", thinking);
         }
 
-        function drawPupils() {
-            const offsetX = Math.max(-4.2, Math.min(4.2, pupilX));
-            const offsetY = Math.max(-4.2, Math.min(4.2, pupilY));
-            launcherEyes.pupils.forEach((pupil) => {
-                pupil.element.setAttribute("cx", String(pupil.centerX + offsetX));
-                pupil.element.setAttribute("cy", String(30 + offsetY));
-            });
-            avatarEyes.pupils.forEach((pupil) => {
-                pupil.element.setAttribute("cx", String(pupil.centerX + offsetX * .72));
-                pupil.element.setAttribute("cy", String(30 + offsetY * .72));
+        function drawEyes() {
+            launcherEyes.eyes.forEach((eye) => {
+                eye.x += (eye.targetX - eye.x) * .18;
+                eye.y += (eye.targetY - eye.y) * .18;
+                eye.element.setAttribute(
+                    "transform",
+                    `translate(${eye.x.toFixed(2)}, ${eye.y.toFixed(2)})`
+                );
             });
         }
 
@@ -210,29 +215,24 @@
             const now = performance.now();
 
             if (eyesThinking) {
-                targetX = Math.sin(now / 360) * 3.5;
-                targetY = -4.2;
+                launcherEyes.eyes.forEach((eye, index) => {
+                    eye.targetX = Math.sin(now / 360 + index * .5) * 3.5;
+                    eye.targetY = -4;
+                });
             } else if (!touchDevice && now - lastPointerMove < 2000) {
                 const rect = launcher.getBoundingClientRect();
-                [targetX, targetY] = launcherEyes.pupils.reduce((vector, pupil) => {
-                    const eyeX = rect.left + rect.width * pupil.centerX / 100;
+                launcherEyes.eyes.forEach((eye) => {
+                    const eyeX = rect.left + rect.width * eye.centerX / 100;
                     const eyeY = rect.top + rect.height / 2;
                     const dx = pointerX - eyeX;
                     const dy = pointerY - eyeY;
                     const distance = Math.hypot(dx, dy) || 1;
-                    vector[0] += (dx / distance) * 4.2;
-                    vector[1] += (dy / distance) * 4.2;
-                    return vector;
-                }, [0, 0]);
-                targetX /= launcherEyes.pupils.length;
-                targetY /= launcherEyes.pupils.length;
-                targetX = Math.max(-4.2, Math.min(4.2, targetX));
-                targetY = Math.max(-4.2, Math.min(4.2, targetY));
+                    eye.targetX = Math.max(-4, Math.min(4, (dx / distance) * 4));
+                    eye.targetY = Math.max(-4, Math.min(4, (dy / distance) * 4));
+                });
             }
 
-            pupilX += (targetX - pupilX) * .18;
-            pupilY += (targetY - pupilY) * .18;
-            drawPupils();
+            drawEyes();
             animationFrame = window.requestAnimationFrame(animateEyes);
         }
 
@@ -248,10 +248,8 @@
             if (destroyed || document.hidden || reduceMotion.matches) return;
             blinkTimer = window.setTimeout(() => {
                 launcherEyes.svg.classList.add("is-blinking");
-                avatarEyes.svg.classList.add("is-blinking");
                 blinkEndTimer = window.setTimeout(() => {
                     launcherEyes.svg.classList.remove("is-blinking");
-                    avatarEyes.svg.classList.remove("is-blinking");
                     scheduleBlink();
                 }, 120);
             }, randomBetween(3000, 6000));
@@ -262,14 +260,17 @@
             if (destroyed || document.hidden || reduceMotion.matches) return;
             idleTimer = window.setTimeout(() => {
                 if (touchDevice || performance.now() - lastPointerMove >= 2000) {
-                    targetX = randomBetween(-4.2, 4.2);
-                    targetY = randomBetween(-4.2, 4.2);
+                    launcherEyes.eyes.forEach((eye) => {
+                        eye.targetX = randomBetween(-4, 4);
+                        eye.targetY = randomBetween(-4, 4);
+                    });
                 }
                 scheduleIdleGlance();
             }, randomBetween(2000, 4000));
         }
 
         function handlePointerMove(event) {
+            if (reduceMotion.matches) return;
             pointerX = event.clientX;
             pointerY = event.clientY;
             lastPointerMove = performance.now();
@@ -283,7 +284,6 @@
                 window.clearTimeout(blinkEndTimer);
                 animationRunning = false;
                 launcherEyes.svg.classList.remove("is-blinking");
-                avatarEyes.svg.classList.remove("is-blinking");
                 return;
             }
             startEyeAnimation();
@@ -298,13 +298,14 @@
                 window.clearTimeout(idleTimer);
                 window.clearTimeout(blinkEndTimer);
                 animationRunning = false;
-                pupilX = 0;
-                pupilY = 0;
-                targetX = 0;
-                targetY = 0;
-                drawPupils();
+                launcherEyes.eyes.forEach((eye) => {
+                    eye.x = 0;
+                    eye.y = 0;
+                    eye.targetX = 0;
+                    eye.targetY = 0;
+                });
+                drawEyes();
                 launcherEyes.svg.classList.remove("is-blinking");
-                avatarEyes.svg.classList.remove("is-blinking");
             } else {
                 startEyeAnimation();
                 scheduleBlink();
@@ -338,25 +339,45 @@
 
         function persistConversation() {
             try {
-                window.sessionStorage.setItem(storageKey, JSON.stringify(conversation));
+                window.sessionStorage.setItem(storageKey, JSON.stringify({ messages: conversation, mode: chatMode }));
             } catch (error) {
                 // Storage may be disabled or full; chat still works for this page.
             }
         }
 
         function addWelcomeMessage() {
-            addMessage(
-                "Hi! I'm your CareerConnect career guide. What are you working toward?",
-                "bot"
-            );
+            messages.replaceChildren();
+            quickActions.hidden = false;
         }
 
         async function requestApi(path, options = {}) {
-            return fetch(window.CareerConnect.apiUrl(path), {
+            const apiUrl = window.CareerConnect && typeof window.CareerConnect.apiUrl === "function"
+                ? window.CareerConnect.apiUrl(path) : path;
+            return fetch(apiUrl, {
                 credentials: "include",
                 ...options,
                 headers: { "Content-Type": "application/json", ...(options.headers || {}) }
             });
+        }
+
+        function loadWelcomeGreeting() {
+            requestApi("/api/auth/me").then((response) => response.ok ? response.json() : null)
+                .then((result) => {
+                    const name = result && result.user && typeof result.user.name === "string"
+                        ? result.user.name.trim().split(/\s+/)[0] : "";
+                    if (name) firstName.textContent = " " + name;
+                }).catch(() => {});
+            requestApi("/api/chat/suggestions").then((response) => response.ok ? response.json() : null)
+                .then((result) => {
+                    if (!result || !Array.isArray(result.suggestions)) return;
+                    quickActions.querySelectorAll(".chatbot-welcome-grid button").forEach((button, index) => {
+                        const suggestion = result.suggestions[index];
+                        if (!suggestion) return;
+                        button.dataset.question = suggestion;
+                        const label = button.querySelector("span");
+                        if (label) label.textContent = suggestion;
+                    });
+                }).catch(() => {});
         }
 
         function drawConversationHistory(items) {
@@ -400,6 +421,7 @@
 
         async function restoreServerConversation(item) {
             currentConversationId = item.id;
+            chatMode = item.mode === "interview_prep" ? "interview_prep" : "normal";
             conversation.length = 0;
             messages.replaceChildren();
             const saved = Array.isArray(item.messages) ? item.messages.slice(-50) : [];
@@ -412,7 +434,7 @@
                 const bubble = addMessage(message.content, message.role);
                 if (message.role === "assistant") {
                     await renderAssistantMessage(bubble, message.content);
-                    addFeedbackControls(bubble);
+                    addFeedbackControls(bubble, message.content);
                     addFollowupChips(bubble, message.content);
                 }
             }
@@ -432,8 +454,10 @@
                 } catch (error) {
                     saved = [];
                 }
-                if (!Array.isArray(saved)) saved = [];
-                const validMessages = saved.slice(-18).filter((message) =>
+                if (Array.isArray(saved)) saved = { messages: saved, mode: "normal" };
+                if (!saved || typeof saved !== "object" || !Array.isArray(saved.messages)) saved = { messages: [], mode: "normal" };
+                chatMode = saved.mode === "interview_prep" ? "interview_prep" : "normal";
+                const validMessages = saved.messages.slice(-18).filter((message) =>
                     message && ["user", "assistant"].includes(message.role) &&
                     typeof message.content === "string" && message.content.length <= 2000
                 );
@@ -462,6 +486,7 @@
             if (isSending || isRestoring) return;
             conversation.length = 0;
             currentConversationId = null;
+            chatMode = "normal";
             try {
                 window.sessionStorage.removeItem(storageKey);
             } catch (error) {
@@ -478,14 +503,31 @@
             chatWindow.classList.add("active");
             chatWindow.setAttribute("aria-hidden", "false");
             launcher.setAttribute("aria-expanded", "true");
+            launcher.classList.add("is-chat-open");
             setEyesHappy(true);
             input.focus();
+            if (!deadlineNoticeLoaded) {
+                deadlineNoticeLoaded = true;
+                requestApi("/api/me/upcoming-deadlines").then((response) => {
+                    if (!response.ok) return null;
+                    return response.json();
+                }).then((result) => {
+                    if (!result || !Array.isArray(result.deadlines) || !result.deadlines.length) return;
+                    const internships = result.deadlines.filter((item) => item.category === "internship").length;
+                    const jobs = result.deadlines.length - internships;
+                    const summary = [jobs ? `${jobs} saved ${jobs === 1 ? "job" : "jobs"}` : "",
+                        internships ? `${internships} saved ${internships === 1 ? "internship" : "internships"}` : ""]
+                        .filter(Boolean).join(" and ");
+                    addMessage(`${summary} close within the next 7 days.`, "bot");
+                }).catch(() => {});
+            }
         }
 
         function closeChat() {
             chatWindow.classList.remove("active");
             chatWindow.setAttribute("aria-hidden", "true");
             launcher.setAttribute("aria-expanded", "false");
+            launcher.classList.remove("is-chat-open");
             setEyesHappy(false);
             launcher.focus();
         }
@@ -495,13 +537,6 @@
             messageElement.className =
                 `chat-message ${sender === "user" ? "user-message" : "bot-message"}`;
 
-            if (sender === "bot") {
-                const avatarDot = document.createElement("span");
-                avatarDot.className = "chatbot-message-avatar";
-                avatarDot.setAttribute("aria-hidden", "true");
-                avatarDot.appendChild(createEyeIcon("chatbot-eye-icon chatbot-message-eyes").svg);
-                messageElement.appendChild(avatarDot);
-            }
             // Use textContent so user messages cannot inject HTML.
             const messageText = document.createElement("p");
             messageText.textContent = message;
@@ -522,8 +557,14 @@
             }
 
             messages.appendChild(messageElement);
-            messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
+            scrollToLatest();
             return messageElement;
+        }
+
+        function scrollToLatest() {
+            shouldFollowMessages = true;
+            scrollLatest.hidden = true;
+            messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
         }
 
         function addTypingIndicator(messageElement) {
@@ -534,14 +575,42 @@
             for (let index = 0; index < 3; index += 1) {
                 dots.appendChild(document.createElement("i"));
             }
+            const skeleton = document.createElement("div");
+            skeleton.className = "chatbot-skeleton";
+            skeleton.setAttribute("aria-hidden", "true");
+            ["wide", "medium", "short"].forEach((size) => {
+                const line = document.createElement("span");
+                line.className = size;
+                skeleton.appendChild(line);
+            });
             const placeholder = messageElement.querySelector(":scope > p");
-            if (placeholder) placeholder.replaceWith(dots);
-            else messageElement.appendChild(dots);
+            const loading = document.createElement("div");
+            loading.className = "chatbot-loading";
+            loading.append(dots, skeleton);
+            if (placeholder) placeholder.replaceWith(loading);
+            else messageElement.appendChild(loading);
         }
 
-        function addFeedbackControls(messageElement) {
+        function addFeedbackControls(messageElement, message) {
             const controls = document.createElement("div");
             controls.className = "chatbot-feedback";
+            const copyButton = document.createElement("button");
+            copyButton.type = "button";
+            copyButton.textContent = "Copy";
+            copyButton.setAttribute("aria-label", "Copy assistant message");
+            copyButton.addEventListener("click", async () => {
+                const content = typeof message === "string"
+                    ? message
+                    : (conversation.slice().reverse().find((item) => item.role === "assistant") || {}).content;
+                if (!content) return;
+                try {
+                    await navigator.clipboard.writeText(content);
+                    showChatToast("Reply copied.");
+                } catch (error) {
+                    showChatToast("Could not copy this reply.");
+                }
+            });
+            controls.appendChild(copyButton);
             [[1, "Helpful"], [-1, "Not helpful"]].forEach(([rating, label]) => {
                 const button = document.createElement("button");
                 button.type = "button";
@@ -593,7 +662,7 @@
         async function ensureServerConversation() {
             if (currentConversationId) return currentConversationId;
             const response = await requestApi("/api/chat/conversations", {
-                method: "POST", body: JSON.stringify({ title: "New chat" })
+                method: "POST", body: JSON.stringify({ title: "New chat", mode: chatMode })
             });
             if (!response.ok) throw new Error("Could not save this conversation");
             const result = await response.json();
@@ -665,30 +734,41 @@
                 content.appendChild(fallback);
             }
 
-            messageElement.querySelectorAll(":scope > .chatbot-rich-content, :scope > .chatbot-typing, :scope > p")
+            messageElement.querySelectorAll(":scope > .chatbot-rich-content, :scope > .chatbot-loading, :scope > .chatbot-typing, :scope > p")
                 .forEach((node) => node.remove());
             const timestamp = messageElement.querySelector(":scope > .chatbot-timestamp");
             messageElement.insertBefore(content, timestamp || null);
             return content;
         }
 
-        function addListingCards(messageElement, listings) {
+        function addListingCards(messageElement, listings, requestMessage) {
             if (!Array.isArray(listings)) return;
+            const internshipOnly = /\binternships?\b/i.test(String(requestMessage || ""));
+            const visibleListings = internshipOnly
+                ? listings.filter((listing) => listing && listing.category === "internship")
+                : listings;
+            if (!visibleListings.length) return;
             const cards = document.createElement("div");
             cards.className = "chatbot-listings";
 
-            listings.slice(0, 3).forEach((listing) => {
+            visibleListings.slice(0, 5).forEach((listing, index) => {
                 if (!listing || typeof listing !== "object") return;
-                let applicationUrl;
+                let applicationUrl = null;
                 try {
-                    applicationUrl = new URL(listing.application_url);
+                    const candidate = new URL(listing.application_url);
+                    if (candidate.protocol === "https:") applicationUrl = candidate;
                 } catch (error) {
-                    return;
                 }
-                if (applicationUrl.protocol !== "https:") return;
 
                 const card = document.createElement("article");
                 card.className = "chatbot-listing-card";
+                if (index > 2) card.hidden = true;
+                const badge = document.createElement("span");
+                badge.className = "chatbot-company-badge";
+                badge.textContent = typeof listing.company_initial === "string" && listing.company_initial
+                    ? listing.company_initial : String(listing.company || "?").slice(0, 1).toUpperCase();
+                badge.setAttribute("aria-hidden", "true");
+                card.appendChild(badge);
                 const title = document.createElement("strong");
                 title.className = "chatbot-listing-title";
                 title.textContent = typeof listing.title === "string" ? listing.title : "Opportunity";
@@ -696,18 +776,26 @@
 
                 const details = document.createElement("p");
                 details.className = "chatbot-listing-details";
-                details.textContent = [listing.company, listing.location]
+                details.textContent = [listing.company, listing.location, listing.work_mode]
                     .filter((value) => typeof value === "string" && value.trim())
                     .join(" · ");
                 card.appendChild(details);
 
-                const applyLink = document.createElement("a");
-                applyLink.className = "chatbot-listing-apply";
-                applyLink.href = applicationUrl.href;
-                applyLink.textContent = "Apply";
-                applyLink.target = "_blank";
-                applyLink.rel = "noopener noreferrer";
-                card.appendChild(applyLink);
+                if (applicationUrl) {
+                    const applyLink = document.createElement("a");
+                    applyLink.className = "chatbot-listing-apply";
+                    applyLink.href = applicationUrl.href;
+                    applyLink.textContent = "Apply";
+                    applyLink.target = "_blank";
+                    applyLink.rel = "noopener noreferrer";
+                    card.appendChild(applyLink);
+                }
+                if (listing.salary_label) {
+                    const salary = document.createElement("span");
+                    salary.className = "chatbot-listing-salary";
+                    salary.textContent = listing.salary_label;
+                    card.appendChild(salary);
+                }
 
                 if (typeof listing.opportunity_id === "string" && listing.opportunity_id) {
                     const saveButton = document.createElement("button");
@@ -728,16 +816,68 @@
                             if (isSaved === false) return;
                             saveButton.textContent = isSaved ? "Saved" : "Save";
                             saveButton.setAttribute("aria-pressed", String(isSaved));
+                            showChatToast(isSaved ? "Opportunity saved to your account." : "Opportunity removed from saved items.");
                         } catch (error) {
                             window.CareerConnect.showToast("Could not save this opportunity. Please try again.");
                         }
                     });
                     card.appendChild(saveButton);
+
+                    const actions = document.createElement("div");
+                    actions.className = "chatbot-listing-actions";
+                    const trackButton = document.createElement("button");
+                    trackButton.type = "button";
+                    trackButton.className = "chatbot-save-listing";
+                    trackButton.textContent = "Track";
+                    trackButton.addEventListener("click", async () => {
+                        try {
+                            const response = await requestApi("/api/me/applications", {
+                                method: "POST",
+                                body: JSON.stringify({ opportunity_id: listing.opportunity_id,
+                                    title: listing.title || "Opportunity", company: listing.company || "CareerConnect",
+                                    application_url: applicationUrl ? applicationUrl.href : "", status: "saved", notes: "Tracked from CareerConnect chat." })
+                            });
+                            const result = await response.json().catch(() => ({}));
+                            if (!response.ok) throw new Error(result.error || "Sign in to track this opportunity.");
+                            showChatToast("Application added to your tracker as Saved.");
+                        } catch (error) {
+                            showChatToast(error.message || "Could not track this application.");
+                        }
+                    });
+                    actions.appendChild(trackButton);
+                    const detailsLink = document.createElement("a");
+                    detailsLink.className = "chatbot-save-listing chatbot-details-link";
+                    detailsLink.href = "job-details.html?" + (listing.category === "internship" ? "type=internship&" : "") +
+                        "role=" + encodeURIComponent(listing.opportunity_id);
+                    detailsLink.textContent = "Details";
+                    actions.appendChild(detailsLink);
+                    card.appendChild(actions);
                 }
                 cards.appendChild(card);
             });
 
+            if (cards.querySelectorAll(".chatbot-listing-card").length > 3) {
+                const moreButton = document.createElement("button");
+                moreButton.type = "button";
+                moreButton.className = "chatbot-show-more";
+                moreButton.textContent = "Show more";
+                moreButton.addEventListener("click", () => {
+                    cards.querySelectorAll(".chatbot-listing-card[hidden]").forEach((card) => { card.hidden = false; });
+                    moreButton.remove();
+                });
+                cards.appendChild(moreButton);
+            }
             if (cards.childElementCount) messageElement.appendChild(cards);
+        }
+
+        function showChatToast(message) {
+            const toast = document.createElement("div");
+            toast.className = "chatbot-action-toast";
+            toast.setAttribute("role", "status");
+            toast.textContent = message;
+            messages.appendChild(toast);
+            window.setTimeout(() => toast.remove(), 3600);
+            scrollToLatest();
         }
 
         function getNavigationLink(message) {
@@ -775,7 +915,9 @@
 
             addMessage(cleanedMessage, "user");
             input.value = "";
-            charCount.textContent = "0/500";
+            charCount.textContent = "";
+            charCount.hidden = true;
+            input.style.height = "auto";
             quickActions.hidden = true;
             conversation.push({ role: "user", content: cleanedMessage });
             while (conversation.length > 18) conversation.shift();
@@ -784,12 +926,19 @@
             addTypingIndicator(pendingMessage);
             isSending = true;
             setEyesThinking(true);
-            sendButton.disabled = true;
-            stopButton.hidden = false;
+            sendButton.classList.add("is-stop");
+            sendButton.setAttribute("aria-label", "Stop response");
+            sendButton.title = "Stop response";
+            sendButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
             activeController = new AbortController();
 
             try {
-                const requestBody = JSON.stringify({ messages: conversation.slice(-18) });
+                let serverConversationId = currentConversationId;
+                if (signedInHistory && !serverConversationId) {
+                    try { serverConversationId = await ensureServerConversation(); } catch (error) {}
+                }
+                const requestBody = JSON.stringify({ messages: conversation.slice(-18), mode: chatMode,
+                    ...(serverConversationId ? { conversation_id: serverConversationId } : {}) });
                 let response = await requestApi("/api/chat/stream", {
                     method: "POST", body: requestBody, signal: activeController.signal
                 });
@@ -818,7 +967,7 @@
                     const renderStreamedReply = () => {
                         renderQueued = false;
                         if (reply) renderAssistantMessage(pendingMessage, reply);
-                        messages.scrollTop = messages.scrollHeight;
+                        if (shouldFollowMessages) messages.scrollTop = messages.scrollHeight;
                     };
                     while (true) {
                         const chunk = await reader.read();
@@ -859,12 +1008,12 @@
                 }
 
                 await renderAssistantMessage(pendingMessage, reply);
-                addListingCards(pendingMessage, listings);
+                addListingCards(pendingMessage, listings, cleanedMessage);
                 conversation.push({ role: "assistant", content: reply });
                 while (conversation.length > 18) conversation.shift();
                 persistConversation();
                 await persistServerExchange(cleanedMessage, reply);
-                addFeedbackControls(pendingMessage);
+                addFeedbackControls(pendingMessage, reply);
                 addFollowupChips(pendingMessage, reply);
                 const navigationLink = getNavigationLink(cleanedMessage) || getNavigationLink(reply);
                 if (navigationLink && !pendingMessage.querySelector("a")) {
@@ -874,6 +1023,7 @@
                     linkElement.textContent = navigationLink.label;
                     pendingMessage.appendChild(linkElement);
                 }
+                if (shouldFollowMessages) messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
             } catch (error) {
                 const errorText = document.createElement("p");
                 errorText.className = "chatbot-error-text";
@@ -881,18 +1031,37 @@
                     ? "Response stopped. You can send another message."
                     : (error.message || "The assistant is temporarily unavailable. Please try again.");
                 pendingMessage.replaceChildren(errorText);
+                const retryButton = document.createElement("button");
+                retryButton.type = "button";
+                retryButton.className = "chatbot-retry";
+                retryButton.textContent = "Retry";
+                retryButton.dataset.retry = cleanedMessage;
+                pendingMessage.appendChild(retryButton);
             } finally {
                 isSending = false;
                 activeController = null;
                 setEyesThinking(false);
                 sendButton.disabled = false;
-                stopButton.hidden = true;
+                sendButton.classList.remove("is-stop");
+                sendButton.setAttribute("aria-label", "Send message");
+                sendButton.title = "Send";
+                sendButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
                 input.focus();
             }
         }
 
         messages.addEventListener("click", (event) => {
             if (isSending) return;
+            const retry = event.target.closest("button[data-retry]");
+            if (retry) {
+                const retryMessage = retry.dataset.retry;
+                const userMessages = messages.querySelectorAll(".user-message");
+                const lastUser = userMessages[userMessages.length - 1];
+                if (lastUser) lastUser.remove();
+                if (conversation.length && conversation[conversation.length - 1].role === "user") conversation.pop();
+                sendMessage(retryMessage);
+                return;
+            }
             const button = event.target.closest("button[data-question]");
             if (button) sendMessage(button.dataset.question);
         });
@@ -906,15 +1075,20 @@
             historyToggle.setAttribute("aria-label", historyPanel.hidden ? "Show chat history" : "Hide chat history");
             historyToggle.title = historyPanel.hidden ? "History" : "Hide history";
         });
-        stopButton.addEventListener("click", () => {
-            if (activeController) activeController.abort();
-        });
         input.addEventListener("input", () => {
-            charCount.textContent = `${input.value.length}/500`;
+            input.style.height = "auto";
+            input.style.height = Math.min(input.scrollHeight, 132) + "px";
+            const nearLimit = input.value.length >= 440;
+            charCount.hidden = !nearLimit;
+            charCount.textContent = nearLimit ? `${input.value.length}/500` : "";
         });
 
         form.addEventListener("submit", (event) => {
             event.preventDefault();
+            if (isSending) {
+                if (activeController) activeController.abort();
+                return;
+            }
             sendMessage(input.value);
         });
 
@@ -922,7 +1096,10 @@
             if (isSending) return;
             const button = event.target.closest("[data-question]");
             if (!button) return;
-
+            if (button.dataset.mode === "interview_prep") {
+                clearConversation();
+                chatMode = "interview_prep";
+            }
             sendMessage(button.dataset.question);
         });
 
@@ -932,10 +1109,43 @@
                 chatWindow.classList.contains("active")
             ) {
                 closeChat();
+                event.preventDefault();
+                return;
+            }
+            if (event.key === "Enter" && event.target === input && !event.shiftKey) {
+                event.preventDefault();
+                if (isSending) {
+                    if (activeController) activeController.abort();
+                } else {
+                    sendMessage(input.value);
+                }
+                return;
+            }
+            if (event.key === "Tab" && chatWindow.classList.contains("active")) {
+                const focusable = Array.from(chatWindow.querySelectorAll(
+                    'button:not([disabled]):not([hidden]), a[href], textarea:not([disabled])'
+                )).filter((element) => element.offsetParent !== null);
+                if (!focusable.length) return;
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
             }
         });
 
+        messages.addEventListener("scroll", () => {
+            const away = messages.scrollHeight - messages.scrollTop - messages.clientHeight > 120;
+            shouldFollowMessages = !away;
+            scrollLatest.hidden = !away;
+        }, { passive: true });
+        scrollLatest.addEventListener("click", scrollToLatest);
         restoreConversation();
+        loadWelcomeGreeting();
     }
 
     if (document.readyState === "loading") {

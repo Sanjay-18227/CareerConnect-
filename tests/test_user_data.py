@@ -79,6 +79,8 @@ class UserDataEndpointTests(unittest.TestCase):
             ("PUT", "/api/me/profile-details", {"headline": "Engineer"}),
             ("POST", "/api/me/import-local", {"saved_ids": [], "applications": []}),
             ("GET", "/api/me/summary", None),
+            ("GET", "/api/me/recommendations", None),
+            ("GET", "/api/me/upcoming-deadlines", None),
         ]
         for method, path, payload in checks:
             with self.subTest(method=method, path=path):
@@ -165,6 +167,58 @@ class UserDataEndpointTests(unittest.TestCase):
         self.assertEqual(summary["applications_by_status"]["interview"], 1)
         self.assertEqual(summary["profile_completion"], 80)
 
+    def test_recommendations_rank_from_own_profile_without_exposing_profile_data(self):
+        with server.db() as conn:
+            conn.executemany(
+                "INSERT INTO opportunities (id, category, title, company, location, skills, application_url, verified, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [("python-role", "job", "Python Developer", "Northstar", "Chennai", '["Python", "SQL"]',
+                  "https://jobs.example/python", 1, "approved"),
+                 ("other-role", "job", "Marketing Associate", "Southwind", "Delhi", '["Marketing"]',
+                  "https://jobs.example/marketing", 1, "approved")],
+            )
+        self.request("PUT", "/api/me/profile-details", {
+            "skills": ["Python", "SQL"], "target_role": "Python Developer"
+        }, "alice")
+        status, result = self.request("GET", "/api/me/recommendations", user="alice")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["recommendations"][0]["id"], "python-role")
+        self.assertGreater(result["recommendations"][0]["score"], 0)
+        self.assertEqual(result["recommendations"][0]["matched_skills"], ["Python", "SQL"])
+        _, bob_result = self.request("GET", "/api/me/recommendations", user="bob")
+        self.assertNotIn("alice@example.com", json.dumps(bob_result))
+        self.assertNotIn("Python", json.dumps(bob_result["recommendations"][0]["matched_skills"]))
+
+    def test_upcoming_deadlines_only_returns_owned_saved_or_tracked_rows_in_window(self):
+        today = server.datetime.now(server.timezone.utc).date()
+        with server.db() as conn:
+            for opportunity_id, deadline in (
+                ("soon", (today + server.timedelta(days=2)).isoformat()),
+                ("later", (today + server.timedelta(days=9)).isoformat()),
+                ("expired", (today - server.timedelta(days=1)).isoformat()),
+            ):
+                conn.execute(
+                    "INSERT INTO opportunities (id, category, title, company, deadline, verified, status) "
+                    "VALUES (?, 'internship', ?, 'Northstar', ?, 1, 'approved')",
+                    (opportunity_id, opportunity_id.title(), deadline),
+                )
+            conn.execute("INSERT INTO saved_opportunities (user_id, opportunity_id, created_at) VALUES (?, ?, ?)",
+                         (self.users["alice"], "soon", server.utc_timestamp()))
+            conn.execute(
+                "INSERT INTO applications (user_id, opportunity_id, title, company, status, updated_at) "
+                "VALUES (?, ?, ?, ?, 'applied', ?)",
+                (self.users["alice"], "later", "Later", "Northstar", server.utc_timestamp()),
+            )
+            conn.execute("INSERT INTO saved_opportunities (user_id, opportunity_id, created_at) VALUES (?, ?, ?)",
+                         (self.users["bob"], "soon", server.utc_timestamp()))
+        status, result = self.request("GET", "/api/me/upcoming-deadlines", user="alice")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["id"] for item in result["deadlines"]], ["soon"])
+        bob_status, bob_result = self.request("GET", "/api/me/upcoming-deadlines", user="bob")
+        self.assertEqual(bob_status, 200)
+        self.assertEqual(bob_result["deadlines"][0]["id"], "soon")
+        self.assertEqual(self.request("GET", "/api/me/upcoming-deadlines")[0], 401)
+
     def test_deleting_user_cascades_user_data(self):
         self.request("POST", "/api/me/saved", {"opportunity_id": "one"}, "alice")
         self.request("POST", "/api/me/applications", {
@@ -182,7 +236,7 @@ class UserDataEndpointTests(unittest.TestCase):
         server.init_db()
         with server.db() as conn:
             versions = conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            self.assertEqual([row["version"] for row in versions], [1])
+            self.assertEqual([row["version"] for row in versions], [1, 2])
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='applications'").fetchone()[0], 1)
 
 

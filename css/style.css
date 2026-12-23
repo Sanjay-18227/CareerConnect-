@@ -414,3 +414,7 @@ p { margin: 0; }
   .dashboard-stat { padding: 14px; }
   .dashboard-stat strong { font-size: 21px; }
 }
+
+.deadline-banner { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 18px; padding:14px 16px; border:1px solid #f2d28c; border-radius:12px; background:#fff8e7; color:#694b0c; }
+.deadline-banner[hidden] { display:none; }
+.deadline-banner button { border:0; background:transparent; color:inherit; font:inherit; font-weight:700; cursor:pointer; }

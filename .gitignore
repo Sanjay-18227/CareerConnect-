@@ -13,3 +13,4 @@ _site/
 backups/
 *.db
 !careerconnect.db
+.kilo/

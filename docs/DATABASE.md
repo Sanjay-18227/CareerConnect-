@@ -19,7 +19,9 @@ Every database connection enables SQLite foreign-key enforcement.
   `company_id`, `location`, `work_mode`, `experience`, `employment_type`,
   `salary_label`, `salary_min`, `description`, `application_url`,
   `posting_date`, `deadline`, `skills` (JSON text), `source_name`, `source_url`,
-  `verified`, `status`, `last_verified_at`.
+  `verified`, `status`, `last_verified_at`. The feed syncs use Remotive and The
+  Muse's official public API. The Muse records retain `source_name='The Muse'`
+  and the landing page in `source_url` for attribution.
 
 ### Accounts and authentication
 
@@ -33,12 +35,15 @@ Every database connection enables SQLite foreign-key enforcement.
 ### Chatbot
 
 - `chat_conversations`: `id` (text primary key), `user_id` (references `users`),
-  `title`, `created_at`, `updated_at`.
+  `title`, `created_at`, `updated_at`, `mode` (`normal` or `interview_prep`).
 - `chat_messages`: `id` (primary key), `conversation_id` (references
   `chat_conversations`), `role`, `content`, `created_at`.
 - `chat_feedback`: `id` (primary key), nullable `conversation_id` and `user_id`
   references, `rating` (`-1` or `1`), `created_at`. Anonymous feedback stores
   only its rating.
+- `chat_search_events`: `id`, normalized `keyword_set`, `category`, and
+  `created_at` for zero-result job and internship searches. It contains no user
+  identifiers and powers the admin chat statistics summary.
 
 ### Per-user career data
 
@@ -59,6 +64,27 @@ All user-data foreign keys use `ON DELETE CASCADE`. Migration version 1 adds the
 career-data tables and their indexes. Migrations only create new tables or
 indexes and record the version after successful creation; they do not drop or
 rewrite existing catalog, account, or chat tables.
+Migration version 2 adds the conversation `mode` column and the aggregate
+`chat_search_events` table without changing existing conversation data.
+
+## Chat and recommendation endpoints
+
+- `POST /api/chat` and `/api/chat/stream` use rule-based category, skill,
+  location, work-mode, experience, and salary filters over approved verified
+  listings. Listing answers are composed from database rows. Keyword misses
+  fall back to recent listings and are recorded as an aggregate search event.
+  Responses include up to five safe listing cards.
+- `GET /api/chat/suggestions` returns profile-aware starter prompts when a
+  session exists and general career prompts to anonymous visitors.
+- `GET /api/me/recommendations` requires a signed-in session and returns public
+  listings ranked using only that account's profile skills, target role, and
+  location, with a 0–100 score and up to three matched skills.
+- `GET /api/me/upcoming-deadlines` requires a signed-in session and returns
+  opportunities saved or tracked by that account with deadlines in the next
+  seven days.
+- `GET /api/admin/chat-stats` requires the admin token and includes aggregate
+  zero-result search counts and up to ten keyword/category groups. No account
+  identifiers or message text are included.
 
 ## Relationships
 

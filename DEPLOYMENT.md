@@ -54,9 +54,36 @@ older than 90 days are purged at startup, and the admin-only
 keywords without user identifiers or message contents.
 
 Signed-in dashboard data is served by `/api/me/saved`, `/api/me/applications`,
-`/api/me/profile-details`, and `/api/me/summary`. User rows are tied to the
+`/api/me/profile-details`, `/api/me/summary`, `/api/me/recommendations`, and
+`/api/me/upcoming-deadlines`. Recommendations and reminders require the
+signed-in user's session and use only that user's profile or saved/tracked
+items. User rows are tied to the
 authenticated session and cascade when an account is removed. Legacy browser
 saved items and applications are imported once on the signed-in dashboard.
+
+The chat supports rule-based filters for listing category, work mode, location,
+skills, experience, and salary. Interview prep mode is stored on each signed-in
+conversation. The admin-only `GET /api/admin/chat-stats` also includes aggregate
+zero-result category and keyword groups; these aggregates contain no account
+identifiers or message contents.
+
+The server refreshes internships from The Muse's official public jobs API along
+with Remotive. The Muse listings retain their source name and landing-page URL;
+keep this attribution visible when publishing or exporting those opportunities.
+The periodic refresh and the admin refresh action update both sources.
+
+### Manually importing internships
+
+Use `docs/internships_template.csv` as a header/example file. Replace every
+`EXAMPLE` value with a current opportunity and its public source before import.
+From `admin.html`, enter the configured admin token, choose the CSV, and select
+**Import CSV**. Imported rows are pending. Review the source URL and listing
+details in the opportunity queue, then choose **Approve** to make a row public
+or **Reject** to keep it hidden. Approval sets the record verified and approved.
+
+Chat also exposes `GET /api/chat/suggestions`. Its starter prompts use the
+signed-in user's target role and skills when available; anonymous users receive
+general career categories.
 
 Back up the persistent Railway database regularly. From a Railway service shell
 with `/data` mounted, create a consistent snapshot with:

@@ -392,7 +392,9 @@
         requestApi('/api/me/summary').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
         requestApi('/api/me/saved').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
         requestApi('/api/me/applications').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
-        requestApi('/api/me/profile-details').then(function (response) { if (!response.ok) throw new Error(); return response.json(); })
+        requestApi('/api/me/profile-details').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
+        requestApi('/api/me/recommendations').then(function (response) { if (!response.ok) throw new Error(); return response.json(); }),
+        requestApi('/api/me/upcoming-deadlines').then(function (response) { if (!response.ok) throw new Error(); return response.json(); })
       ]);
     }).then(function (results) {
       if (token !== apiDashboardRequest) return;
@@ -400,6 +402,8 @@
       var saved = results[1].saved || [];
       var applications = results[2].applications || [];
       var details = results[3].profile || {};
+      var recommendationRows = results[4].recommendations || [];
+      var deadlineRows = results[5].deadlines || [];
       cc.savedOpportunityIds = saved.map(function (item) { return item.opportunity_id; });
       var savedCount = document.getElementById('saved-count');
       var applicationCount = document.getElementById('application-count');
@@ -409,6 +413,15 @@
       var welcome = document.querySelector('.dashboard-head h1');
       var profileSummary = document.getElementById('profile-summary');
       var recommendations = document.getElementById('dashboard-recommendations');
+      var deadlineBanner = document.getElementById('deadline-banner');
+      var deadlineCopy = document.getElementById('deadline-banner-copy');
+      if (deadlineBanner && deadlineCopy && deadlineRows.length) {
+        var dismissed = false;
+        try { dismissed = window.sessionStorage.getItem('careerconnect-deadline-banner-dismissed') === '1'; } catch (error) {}
+        deadlineCopy.textContent = deadlineRows.length + ' saved or tracked ' +
+          (deadlineRows.length === 1 ? 'opportunity' : 'opportunities') + ' close within the next 7 days.';
+        deadlineBanner.hidden = dismissed;
+      }
       if (savedCount) savedCount.textContent = summary.saved;
       if (applicationCount) applicationCount.textContent = summary.applications;
       if (completion) completion.textContent = summary.profile_completion + '%';
@@ -417,14 +430,14 @@
       if (welcome) welcome.textContent = 'Welcome back, ' + (user.name || '');
       if (profileSummary) profileSummary.textContent = details.headline || user.name || 'Complete your profile to improve recommendations.';
       var recommendedCount = document.querySelector('.dashboard-grid .dashboard-stat:nth-child(4) strong');
-      if (recommendedCount) recommendedCount.textContent = summary.recommended_roles;
+      if (recommendedCount) recommendedCount.textContent = recommendationRows.length;
       if (recommendations) {
-        recommendations.innerHTML = (summary.recommendations || []).map(function (record) {
+        recommendations.innerHTML = recommendationRows.map(function (record) {
           return cardMarkup({
             id: record.id, title: record.title, company: record.company || 'Employer',
             initials: (record.company || 'E').split(' ').map(function (part) { return part[0]; }).join('').slice(0, 3),
             location: record.location || 'Not specified', type: record.category === 'internship' ? 'Internship' : 'Full-time',
-            experience: 'See listing', category: record.category || 'Career opportunity', skills: [],
+            experience: 'Match score ' + record.score + '%', category: record.category || 'Career opportunity', skills: record.matched_skills || [],
             posted: 0, postedDate: '', salaryLabel: 'Not published', applicationUrl: record.application_url || '', verified: true
           }, false);
         }).join('') || '<p class="dashboard-empty-copy">No verified recommendations are available right now.</p>';
@@ -478,6 +491,12 @@
   }
 
   var profileForm = document.getElementById('profile-form');
+  var deadlineDismiss = document.getElementById('deadline-banner-dismiss');
+  if (deadlineDismiss) deadlineDismiss.addEventListener('click', function () {
+    var banner = document.getElementById('deadline-banner');
+    if (banner) banner.hidden = true;
+    try { window.sessionStorage.setItem('careerconnect-deadline-banner-dismissed', '1'); } catch (error) {}
+  });
   if (profileForm) profileForm.addEventListener('submit', function (event) {
     if (!cc.currentUser) return;
     event.preventDefault();

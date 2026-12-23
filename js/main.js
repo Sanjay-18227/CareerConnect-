@@ -225,12 +225,12 @@
   if (!document.getElementById('careerconnect-chatbot-loader')) {
     var chatbotStyles = document.createElement('link');
     chatbotStyles.rel = 'stylesheet';
-    chatbotStyles.href = new URL('css/chatbot.css', assetBase).href;
+    chatbotStyles.href = new URL('css/chatbot.css?v=2', assetBase).href;
     document.head.appendChild(chatbotStyles);
 
     var chatbotScript = document.createElement('script');
     chatbotScript.id = 'careerconnect-chatbot-loader';
-    chatbotScript.src = new URL('js/chatbot.js', assetBase).href;
+    chatbotScript.src = new URL('js/chatbot.js?v=2', assetBase).href;
     chatbotScript.async = true;
     document.body.appendChild(chatbotScript);
   }
