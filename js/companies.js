@@ -93,7 +93,7 @@
   renderCompanies();
   document.addEventListener('careerconnect:jobs-loaded', renderCompanies);
   document.addEventListener('careerconnect:internships-loaded', renderCompanies);
-  fetch('/api/companies')
+  fetch(cc.apiUrl('/api/companies'))
     .then(function (response) {
       if (!response.ok) throw new Error('Company API request failed');
       return response.json();

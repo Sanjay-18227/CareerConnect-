@@ -78,7 +78,10 @@ class ChatEndpointTests(unittest.TestCase):
         server.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
 
-    def request(self, payload, forwarded_for=None, session_token=None, path="/api/chat", method="POST"):
+    def request(
+        self, payload, forwarded_for=None, session_token=None, path="/api/chat",
+        method="POST", origin=None, extra_headers=None,
+    ):
         connection = http.client.HTTPConnection(
             "127.0.0.1", self.httpd.server_address[1], timeout=5
         )
@@ -87,7 +90,12 @@ class ChatEndpointTests(unittest.TestCase):
             headers["X-Forwarded-For"] = forwarded_for
         if session_token:
             headers["Cookie"] = "%s=%s" % (server.SESSION_COOKIE_NAME, session_token)
-        connection.request(method, path, json.dumps(payload) if method != "GET" else None, headers)
+        if origin:
+            headers["Origin"] = origin
+        if extra_headers:
+            headers.update(extra_headers)
+        body = json.dumps(payload) if method not in ("GET", "OPTIONS") else None
+        connection.request(method, path, body, headers)
         response = connection.getresponse()
         result = response.status, response.read(), response.headers
         connection.close()
@@ -467,6 +475,46 @@ class ChatEndpointTests(unittest.TestCase):
         self.assertIn('"type": "done"', text)
         request_payload = json.loads(upstream.call_args.args[0].data.decode("utf-8"))
         self.assertIs(request_payload["stream"], True)
+
+    def test_chat_endpoints_allow_configured_pages_origin_and_preflight(self):
+        pages_origin = "https://sanjay-18227.github.io"
+        with patch.object(server, "ALLOWED_ORIGINS", {pages_origin}), \
+                patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}), \
+                patch(
+                    "server.urllib.request.urlopen",
+                    side_effect=[MockGroqResponse(), MockGroqStreamResponse()],
+                ):
+            status, _, json_headers = self.request(
+                self.valid_payload("Explain CareerConnect"),
+                origin=pages_origin,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(json_headers.get("Access-Control-Allow-Origin"), pages_origin)
+            self.assertEqual(json_headers.get("Access-Control-Allow-Credentials"), "true")
+
+            status, _, stream_headers = self.request(
+                self.valid_payload("Explain CareerConnect"),
+                path="/api/chat/stream",
+                origin=pages_origin,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(stream_headers.get("Access-Control-Allow-Origin"), pages_origin)
+            self.assertEqual(stream_headers.get("Content-Type").split(";", 1)[0], "text/event-stream")
+
+            status, _, preflight_headers = self.request(
+                {},
+                path="/api/chat/stream",
+                method="OPTIONS",
+                origin=pages_origin,
+                extra_headers={
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            self.assertEqual(status, 204)
+            self.assertEqual(preflight_headers.get("Access-Control-Allow-Origin"), pages_origin)
+            self.assertIn("POST", preflight_headers.get("Access-Control-Allow-Methods", ""))
+            self.assertIn("Content-Type", preflight_headers.get("Access-Control-Allow-Headers", ""))
 
     def test_signed_in_conversations_persist_with_owner_checks_and_feedback(self):
         now = server.utc_timestamp()

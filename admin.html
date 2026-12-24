@@ -30,6 +30,9 @@ window.addEventListener('DOMContentLoaded', function () {
   const tokenInput = document.getElementById('admin-token');
   const status = document.getElementById('admin-status');
   const results = document.getElementById('admin-results');
+  function apiUrl(path) {
+    return window.CareerConnect ? window.CareerConnect.apiUrl(path) : path;
+  }
   function headers() {
     return { 'Authorization': 'Bearer ' + tokenInput.value, 'Content-Type': 'application/json' };
   }
@@ -40,7 +43,7 @@ window.addEventListener('DOMContentLoaded', function () {
       return;
     }
     status.textContent = 'Loading…';
-    const response = await fetch('/api/admin', { headers: headers() });
+    const response = await fetch(apiUrl('/api/admin'), { headers: headers() });
     if (!response.ok) { status.textContent = 'Enter the configured admin token to manage data.'; results.innerHTML = ''; return; }
     const data = await response.json();
     status.textContent = data.opportunities.length + ' opportunities in the data store';
@@ -55,12 +58,12 @@ window.addEventListener('DOMContentLoaded', function () {
     if (!verify && !reject) return;
     const endpoint = verify ? '/api/admin/verify' : '/api/admin/reject';
     const id = verify ? verify.getAttribute('data-verify') : reject.getAttribute('data-reject');
-    const response = await fetch(endpoint, { method: 'POST', headers: headers(), body: JSON.stringify({ id: id }) });
+    const response = await fetch(apiUrl(endpoint), { method: 'POST', headers: headers(), body: JSON.stringify({ id: id }) });
     if (response.ok) load();
   });
   document.getElementById('admin-refresh').addEventListener('click', async function () {
     status.textContent = 'Refreshing…';
-    const response = await fetch('/api/admin/refresh', { method: 'POST', headers: headers(), body: '{}' });
+    const response = await fetch(apiUrl('/api/admin/refresh'), { method: 'POST', headers: headers(), body: '{}' });
     const data = await response.json();
     status.textContent = response.ok ? ('Imported ' + data.imported + ' records') : (data.error || 'Refresh failed');
     if (response.ok) load();
@@ -69,7 +72,7 @@ window.addEventListener('DOMContentLoaded', function () {
     const file = document.getElementById('opportunity-csv').files[0];
     if (!file) { status.textContent = 'Choose a CSV file first.'; return; }
     status.textContent = 'Importing and validating CSV…';
-    const response = await fetch('/api/admin/import-csv', {
+    const response = await fetch(apiUrl('/api/admin/import-csv'), {
       method: 'POST',
       headers: headers(),
       body: JSON.stringify({ csv: await file.text() })

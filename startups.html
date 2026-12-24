@@ -13,7 +13,8 @@ window.addEventListener('DOMContentLoaded', async function () {
   const count = document.getElementById('startup-count');
   const directory = document.getElementById('startup-directory');
   try {
-    const response = await fetch('/api/startups');
+    const apiUrl = window.CareerConnect ? window.CareerConnect.apiUrl('/api/startups') : '/api/startups';
+    const response = await fetch(apiUrl);
     if (!response.ok) throw new Error('Startup directory unavailable');
     const startups = await response.json();
     count.textContent = startups.length + (startups.length === 1 ? ' startup profile' : ' startup profiles');

@@ -360,6 +360,17 @@
             });
         }
 
+        async function requestChatJson(requestBody, signal) {
+            const response = await requestApi("/api/chat", {
+                method: "POST", body: requestBody, signal: signal
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || typeof result.reply !== "string") {
+                throw new Error(result.error || "The assistant could not answer right now.");
+            }
+            return result;
+        }
+
         function loadWelcomeGreeting() {
             requestApi("/api/auth/me").then((response) => response.ok ? response.json() : null)
                 .then((result) => {
@@ -939,27 +950,29 @@
                 }
                 const requestBody = JSON.stringify({ messages: conversation.slice(-18), mode: chatMode,
                     ...(serverConversationId ? { conversation_id: serverConversationId } : {}) });
-                let response = await requestApi("/api/chat/stream", {
-                    method: "POST", body: requestBody, signal: activeController.signal
-                });
+                let response = null;
                 let reply = "";
                 let listings = [];
-                if (!response.ok) {
+                try {
+                    response = await requestApi("/api/chat/stream", {
+                        method: "POST", body: requestBody, signal: activeController.signal
+                    });
+                } catch (error) {
+                    if (error.name === "AbortError") throw error;
+                    const result = await requestChatJson(requestBody, activeController.signal);
+                    reply = result.reply;
+                    listings = result.listings;
+                }
+                if (response && !response.ok) {
                     const errorResult = await response.json().catch(() => ({}));
-                    if (response.status === 404 || response.status === 501) {
-                        response = await requestApi("/api/chat", {
-                            method: "POST", body: requestBody, signal: activeController.signal
-                        });
-                        const result = await response.json();
-                        if (!response.ok || typeof result.reply !== "string") {
-                            throw new Error(result.error || "The assistant could not answer right now.");
-                        }
+                    if ([404, 405, 501].includes(response.status)) {
+                        const result = await requestChatJson(requestBody, activeController.signal);
                         reply = result.reply;
                         listings = result.listings;
                     } else {
                         throw new Error(errorResult.error || "The assistant could not answer right now.");
                     }
-                } else if (response.body && response.body.getReader) {
+                } else if (response && response.body && response.body.getReader) {
                     const reader = response.body.getReader();
                     const decoder = new TextDecoder();
                     let buffer = "";
@@ -995,14 +1008,8 @@
                     }
                     if (!reply) throw new Error("The assistant returned an empty response.");
                     await renderAssistantMessage(pendingMessage, reply);
-                } else {
-                    const fallbackResponse = await requestApi("/api/chat", {
-                        method: "POST", body: requestBody, signal: activeController.signal
-                    });
-                    const result = await fallbackResponse.json();
-                    if (!fallbackResponse.ok || typeof result.reply !== "string") {
-                        throw new Error(result.error || "The assistant could not answer right now.");
-                    }
+                } else if (response) {
+                    const result = await requestChatJson(requestBody, activeController.signal);
                     reply = result.reply;
                     listings = result.listings;
                 }

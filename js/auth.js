@@ -4,7 +4,7 @@
   if (!cc) return;
 
   document.querySelectorAll('.google-sign-in').forEach(function (button) {
-    if (cc.apiBase) {
+    if (cc.apiBase || !/\.github\.io$/i.test(window.location.hostname)) {
       button.href = cc.apiUrl('/auth/google');
     } else {
       button.href = '#';

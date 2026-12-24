@@ -63,10 +63,14 @@
     apiBase: (function () {
       var meta = document.querySelector('meta[name="careerconnect-api-base"]');
       var value = meta ? meta.getAttribute('content') : '';
-      return value ? value.replace(/\/$/, '') : '';
+      return value ? value.trim().replace(/\/+$/, '') : '';
     })(),
     apiUrl: function (path) {
-      return (window.CareerConnect.apiBase || '') + path;
+      var apiBase = window.CareerConnect.apiBase || '';
+      if (!apiBase && /\.github\.io$/i.test(window.location.hostname)) {
+        throw new Error('CareerConnect API is not configured for GitHub Pages. Set CAREERCONNECT_API_BASE and redeploy.');
+      }
+      return apiBase + path;
     },
     getCurrentUser: function (refresh) {
       if (!refresh && this.currentUserPromise) return this.currentUserPromise;
@@ -174,41 +178,47 @@
   };
 
   var navActions = header ? header.querySelector('.nav-actions') : null;
-  if (navActions) fetch(window.CareerConnect.apiUrl('/api/auth/me'), { credentials: 'include' })
-    .then(function (response) {
-      if (!response.ok) return null;
-      return response.json();
-    })
-    .then(function (result) {
-      if (!result || !result.user) return;
-      var loginLink = navActions.querySelector('.nav-login');
-      var accountLink = navActions.querySelector('.button');
-      if (loginLink) {
-        loginLink.textContent = 'Dashboard';
-        loginLink.href = 'dashboard.html';
-      }
-      if (accountLink) {
-        accountLink.textContent = 'Log out';
-        accountLink.href = 'login.html';
-        accountLink.addEventListener('click', function (event) {
-          event.preventDefault();
-          fetch(window.CareerConnect.apiUrl('/api/auth/logout'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: '{}'
-          }).then(function (response) {
-            if (!response.ok) throw new Error('Could not log out.');
-            window.location.href = 'login.html';
-          }).catch(function (error) {
-            window.CareerConnect.showToast(error.message);
-          });
+  if (navActions) {
+    try {
+      fetch(window.CareerConnect.apiUrl('/api/auth/me'), { credentials: 'include' })
+        .then(function (response) {
+          if (!response.ok) return null;
+          return response.json();
+        })
+        .then(function (result) {
+          if (!result || !result.user) return;
+          var loginLink = navActions.querySelector('.nav-login');
+          var accountLink = navActions.querySelector('.button');
+          if (loginLink) {
+            loginLink.textContent = 'Dashboard';
+            loginLink.href = 'dashboard.html';
+          }
+          if (accountLink) {
+            accountLink.textContent = 'Log out';
+            accountLink.href = 'login.html';
+            accountLink.addEventListener('click', function (event) {
+              event.preventDefault();
+              fetch(window.CareerConnect.apiUrl('/api/auth/logout'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: '{}'
+              }).then(function (response) {
+                if (!response.ok) throw new Error('Could not log out.');
+                window.location.href = 'login.html';
+              }).catch(function (error) {
+                window.CareerConnect.showToast(error.message);
+              });
+            });
+          }
+        })
+        .catch(function (error) {
+          console.error('Could not check the current sign-in session.', error);
         });
-      }
-    })
-    .catch(function (error) {
+    } catch (error) {
       console.error('Could not check the current sign-in session.', error);
-    });
+    }
+  }
 
   document.querySelectorAll('[data-demo-action]').forEach(function (element) {
     element.addEventListener('click', function (event) {
